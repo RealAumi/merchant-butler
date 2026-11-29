@@ -6,7 +6,9 @@ export type MerchantId = (typeof MERCHANT_IDS)[number];
 
 export type Concern = "reviews" | "prep" | "inventory" | "revenue";
 
-export type AlertKind = Concern extends never ? never : "bad_review" | "prep_timeout" | "low_inventory" | "revenue_drop";
+export type AlertKind = Concern extends never
+  ? never
+  : "bad_review" | "prep_timeout" | "low_inventory" | "revenue_drop";
 
 export type Severity = "P0" | "P1" | "P2";
 
@@ -50,6 +52,28 @@ export interface Routine {
   readonly time: string;
   readonly enabled: boolean;
 }
+
+export type WatchKind = "inventory" | "reviews" | "prep" | "revenue";
+
+export interface Watch {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: WatchKind;
+  /** Optional dish or SKU name, e.g. 牛骨汤底. */
+  readonly target: string | null;
+  readonly threshold: number;
+  readonly enabled: boolean;
+  readonly createdAt: number;
+}
+
+export interface ChatThread {
+  readonly id: string;
+  readonly title: string;
+  readonly createdAt: number;
+  readonly lastAt: number;
+}
+
+export type DevEvent = "bad_review" | "prep_delay" | "low_stock" | "revenue_drop";
 
 export interface MerchantProfile {
   readonly id: MerchantId;

@@ -1,6 +1,6 @@
 import { merchantById } from "./merchants.ts";
 import { shanghaiClock } from "./time.ts";
-import type { Alert, AlertKind, MerchantId, Severity, World } from "./types.ts";
+import type { Alert, AlertKind, DutyFile, MerchantId, Severity, Watch, World } from "./types.ts";
 
 function severityForReview(rating: number): Severity {
   if (rating <= 2) return "P0";
@@ -14,9 +14,15 @@ function severityForPrep(minutes: number, threshold: number): Severity {
   return "P2";
 }
 
-export function patrolMerchant(world: World, merchantId: MerchantId, now: number): Alert[] {
+export function patrolMerchant(
+  world: World,
+  merchantId: MerchantId,
+  now: number,
+  options?: { readonly duties?: DutyFile; readonly watches?: readonly Watch[] },
+): Alert[] {
   const merchant = merchantById(merchantId);
-  const { thresholds } = merchant.duties;
+  const duties = options?.duties ?? merchant.duties;
+  const { thresholds } = duties;
   const alerts: Alert[] = [];
   const day = shanghaiClock(now).dayKey;
 
@@ -111,7 +117,93 @@ export function patrolMerchant(world: World, merchantId: MerchantId, now: number
     });
   }
 
-  return alerts.sort((a, b) => a.at - b.at);
+  for (const watch of options?.watches ?? []) {
+    if (!watch.enabled) continue;
+    if (watch.kind === "inventory") {
+      for (const sku of world.skus) {
+        if (sku.merchantId !== merchantId || !sku.listed) continue;
+        if (watch.target && !sku.name.includes(watch.target)) continue;
+        if (sku.quantity >= watch.threshold) continue;
+        alerts.push({
+          id: `alert-watch-${watch.id}-${sku.id}`,
+          merchantId,
+          kind: "low_inventory",
+          severity: sku.quantity <= 0 ? "P0" : "P1",
+          fingerprint: `watch:${watch.id}:${sku.id}:${shanghaiClock(now).dayKey}`,
+          at: now,
+          title: `${sku.name} 库存 ${sku.quantity}${sku.unit}`,
+          detail: `${watch.label}：阈值 ${watch.threshold}${sku.unit}。`,
+        });
+      }
+    }
+    if (watch.kind === "reviews") {
+      const recent = world.reviews.filter(
+        (review) =>
+          review.merchantId === merchantId &&
+          review.rating <= 2 &&
+          now - review.at <= 6 * 60 * 60 * 1000,
+      );
+      if (recent.length >= Math.max(1, watch.threshold)) {
+        const review = recent[recent.length - 1]!;
+        alerts.push({
+          id: `alert-watch-${watch.id}-${review.id}`,
+          merchantId,
+          kind: "bad_review",
+          severity: "P0",
+          fingerprint: `watch:${watch.id}:${review.id}`,
+          at: review.at,
+          title: `${review.rating} 星差评 · ${review.dish}`,
+          detail: `${watch.label}：${review.author}：${review.text}`,
+        });
+      }
+    }
+    if (watch.kind === "prep") {
+      for (const order of world.orders) {
+        if (order.merchantId !== merchantId || order.status === "cancelled") continue;
+        if (order.prepMinutes <= watch.threshold) continue;
+        alerts.push({
+          id: `alert-watch-${watch.id}-${order.id}`,
+          merchantId,
+          kind: "prep_timeout",
+          severity: "P0",
+          fingerprint: `watch:${watch.id}:${order.id}`,
+          at: order.at,
+          title: `${order.dish} 出餐 ${order.prepMinutes} 分钟`,
+          detail: `${watch.label}：阈值 ${watch.threshold} 分钟。`,
+        });
+      }
+    }
+    if (watch.kind === "revenue") {
+      const day = shanghaiClock(now).dayKey;
+      const point = world.revenue.find(
+        (item) => item.merchantId === merchantId && item.day === day,
+      );
+      if (point && point.baseline > 0) {
+        const dropPct = ((point.baseline - point.amount) / point.baseline) * 100;
+        if (dropPct >= watch.threshold) {
+          alerts.push({
+            id: `alert-watch-${watch.id}-${day}`,
+            merchantId,
+            kind: "revenue_drop",
+            severity: "P0",
+            fingerprint: `watch:${watch.id}:${day}`,
+            at: now,
+            title: `营业额比平时低 ${Math.round(dropPct)}%`,
+            detail: `${watch.label}：今天 ${point.amount} 元，平时约 ${point.baseline} 元。`,
+          });
+        }
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique: Alert[] = [];
+  for (const alert of alerts.sort((a, b) => a.at - b.at)) {
+    if (seen.has(alert.fingerprint)) continue;
+    seen.add(alert.fingerprint);
+    unique.push(alert);
+  }
+  return unique;
 }
 
 export function concernOf(kind: AlertKind): "reviews" | "prep" | "inventory" | "revenue" {

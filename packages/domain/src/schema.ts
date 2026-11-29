@@ -10,6 +10,26 @@ export const ApprovalRequest = Schema.Struct({
   taskId: Schema.String,
   callId: Schema.String,
   allow: Schema.Boolean,
+  payload: Schema.optional(Schema.Unknown),
+});
+
+export const TickRequest = Schema.Struct({
+  minutes: Schema.Number,
+  merchantId: Schema.optional(Schema.String),
+});
+
+export const InjectEventRequest = Schema.Struct({
+  event: Schema.Literals(["bad_review", "prep_delay", "low_stock", "revenue_drop"]),
+  merchantId: Schema.optional(Schema.String),
+});
+
+export const ThreadOpenRequest = Schema.Struct({
+  id: Schema.String,
+});
+
+export const MemoryPatchRequest = Schema.Struct({
+  id: Schema.String,
+  text: Schema.optional(Schema.String),
 });
 
 export const MemoryRequest = Schema.Struct({
@@ -52,6 +72,9 @@ export const ButlerApi = HttpApi.make("butler").add(
   ),
 );
 
-export function decode<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
+export function decode<S extends Schema.Codec<unknown, unknown, never, never>>(
+  schema: S,
+  value: unknown,
+) {
   return Schema.decodeUnknownSync(schema)(value);
 }

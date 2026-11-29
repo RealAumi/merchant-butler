@@ -1,10 +1,24 @@
-import type { DutyFile, GatedAction, Judgement, MemoryFact, MerchantId, Routine, VerdictTag } from "./types.ts";
+import type {
+  ChatThread,
+  DutyFile,
+  GatedAction,
+  Judgement,
+  MemoryFact,
+  MerchantId,
+  Routine,
+  VerdictTag,
+  Watch,
+} from "./types.ts";
 
 export interface ChatLine {
   readonly id: string;
-  readonly role: "boss" | "butler" | "note";
+  readonly role: "boss" | "butler" | "note" | "tool" | "proactive";
   readonly text: string;
   readonly at: number;
+  readonly threadId: string;
+  readonly toolName?: string;
+  readonly toolLabel?: string;
+  readonly toolStatus?: "running" | "done" | "waiting";
 }
 
 export interface ApprovalCard {
@@ -13,6 +27,8 @@ export interface ApprovalCard {
   readonly action: GatedAction;
   readonly title: string;
   readonly detail: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly threadId: string;
 }
 
 export interface ReportCard {
@@ -20,6 +36,21 @@ export interface ReportCard {
   readonly title: string;
   readonly text: string;
   readonly at: number;
+}
+
+export interface ToolActivity {
+  readonly callId: string;
+  readonly name: string;
+  readonly label: string;
+  readonly status: "running" | "done" | "waiting";
+  readonly detail: string;
+}
+
+export interface DataSource {
+  readonly id: string;
+  readonly name: string;
+  readonly detail: string;
+  readonly connected: boolean;
 }
 
 export interface Dashboard {
@@ -32,16 +63,22 @@ export interface Dashboard {
   readonly duties: DutyFile;
   readonly memory: readonly MemoryFact[];
   readonly routines: readonly Routine[];
+  readonly watches: readonly Watch[];
+  readonly threads: readonly ChatThread[];
+  readonly activeThreadId: string;
   readonly messages: readonly ChatLine[];
   readonly partial: string;
   readonly approvals: readonly ApprovalCard[];
+  readonly tools: readonly ToolActivity[];
   readonly judgements: readonly Judgement[];
   readonly reports: readonly ReportCard[];
   readonly daxiang: readonly { readonly text: string; readonly at: number }[];
   readonly resumed: boolean;
   readonly runtime: "celld" | "node";
   readonly model: string;
+  readonly llm: string;
   readonly patrol: { readonly status: string; readonly until: number | null };
+  readonly connections: readonly DataSource[];
   readonly stats: {
     readonly orders: number;
     readonly badReviews: number;
@@ -70,4 +107,5 @@ export interface MerchantCard {
   readonly name: string;
   readonly shop: string;
   readonly boss: string;
+  readonly city: string;
 }
