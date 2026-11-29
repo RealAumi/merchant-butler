@@ -8,7 +8,7 @@
 
 ## 演示
 
-演示片（约 2 分 05 秒，1920×1200）见 GitHub Release [`v0.1-demo`](https://github.com/RealAumi/merchant-butler/releases/tag/v0.1-demo)，也可直接下载 [merchant-butler-final.mp4](https://github.com/RealAumi/merchant-butler/releases/download/v0.1-demo/merchant-butler-final.mp4)。完整走查步骤见 [DEMO.md](./DEMO.md)。
+演示片（约 2 分 05 秒，1920×1200）见 GitHub Release [`v0.1-demo`](https://github.com/RealAumi/merchant-butler/releases/tag/v0.1-demo)，也可直接下载 [Release 附件](https://github.com/RealAumi/merchant-butler/releases/download/v0.1-demo/merchant-butler-final.mp4)，或打开仓库内的拷贝 [docs/merchant-butler-final.mp4](https://raw.githubusercontent.com/RealAumi/merchant-butler/main/docs/merchant-butler-final.mp4)。完整走查步骤见 [DEMO.md](./DEMO.md)。
 
 本地对照脚本：先起 `pnpm dev`，再跑：
 
