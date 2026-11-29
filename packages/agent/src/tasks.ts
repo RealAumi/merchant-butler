@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, SubmissionSettled, type Context, type Tx } from "@earendil-works/pi-durable";
 import {
+  formatShanghai,
   isMerchantId,
   judgeAlert,
   nextShanghaiTime,
@@ -198,22 +199,33 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
         const brief = state.routines.find(
           (routine) => routine.kind === "daily_brief" && routine.enabled,
         );
-        if (brief !== undefined && state.lastBriefDay !== day) {
-          const loud =
-            judgements.map((item) => `${item.verdict._tag} ${item.alert.title}`).join("；") ||
-            "这阵子没有新的异常。";
-          reports.unshift({ id: `brief-${day}`, title: "日报", text: loud, at: state.clock });
+        const dueBrief = brief !== undefined && state.lastBriefDay !== day;
+        if (dueBrief && handle !== undefined) {
+          try {
+            await handle.admit(tx, {
+              type: "input",
+              content: [
+                "【日报】请给老板写一份今日简报。用自然、简洁的中文，分短段落或条目。",
+                "必须覆盖：营业额、订单与出餐、评价、库存、待办。",
+                "不要出现 Silent、Digest、Interrupt、Approval 这些英文词，不要提工具或模型，直接写简报。",
+                briefContext(state, merchantId, judgements),
+              ].join("\n"),
+              requestId: `brief:${day}`,
+            });
+          } catch {
+            // Busy; the next patrol can try again if lastBriefDay is unchanged.
+          }
         }
         const digests = judgements.filter((item) => item.verdict._tag === "Digest");
-        if (digests.length > 0) {
-          const text = digests
-            .map((item) => `${item.alert.title}。${item.verdict.reason}`)
-            .join("\n");
+        if (digests.length > 0 && !dueBrief) {
+          const text = [
+            ...new Set(digests.map((item) => `${item.alert.title}。${item.verdict.reason}`)),
+          ].join("\n");
           const id = `digest-${day}-${digests.map((item) => item.alert.id).join("-")}`.slice(
             0,
             120,
           );
-          if (!reports.some((report) => report.id === id)) {
+          if (!reports.some((report) => report.id === id || report.text === text)) {
             reports.unshift({ id, title: "摘要", text, at: state.clock });
           }
         }
@@ -246,7 +258,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
               })),
             ...reports,
           ].slice(0, 30),
-          lastBriefDay: brief !== undefined ? day : state.lastBriefDay,
+          lastBriefDay: dueBrief ? day : state.lastBriefDay,
           patrolTaskId: String(task.id),
           revision: state.revision ?? 0,
           lastScannedRevision: state.revision ?? 0,
@@ -269,6 +281,61 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
     );
   },
 });
+
+function briefContext(
+  state: ButlerState,
+  merchantId: MerchantId,
+  judgements: readonly Judgement[],
+): string {
+  const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) =>
+    rows.filter((row) => row.merchantId === merchantId);
+  const revenue = mine(state.world.revenue)[0];
+  const orders = mine(state.world.orders);
+  const reviews = mine(state.world.reviews);
+  const skus = mine(state.world.skus);
+  const todo =
+    judgementsText(judgements) ||
+    (state.watches.filter((watch) => watch.enabled).length
+      ? `已设监控：${state.watches
+          .filter((watch) => watch.enabled)
+          .map((watch) => `${watch.label}（阈值 ${watch.threshold}）`)
+          .join("、")}`
+      : "没有紧急待办");
+  return [
+    `时间：${formatShanghai(state.clock)}`,
+    `营业额：今日 ${revenue?.amount ?? 0} 元，平时约 ${revenue?.baseline ?? 0} 元。`,
+    `订单：共 ${orders.length} 单。` +
+      (orders.length
+        ? orders
+            .slice(0, 8)
+            .map((order) => `${order.dish} 出餐 ${order.prepMinutes} 分钟`)
+            .join("；")
+        : ""),
+    `评价：` +
+      (reviews.length
+        ? reviews
+            .map((review) => `${review.rating} 星 ${review.dish}，${review.author}：${review.text}`)
+            .join("；")
+        : "暂无新评价"),
+    `库存：` +
+      (skus.length
+        ? skus.map((sku) => `${sku.name} ${sku.quantity}${sku.unit}`).join("；")
+        : "暂无库存数据"),
+    `待办：${todo}`,
+  ].join("\n");
+}
+
+function judgementsText(judgements: readonly Judgement[]): string {
+  const labels: Record<string, string> = {
+    Silent: "已静默",
+    Digest: "已收进摘要",
+    Interrupt: "需告知老板",
+    Approval: "待老板批准",
+  };
+  return judgements
+    .map((item) => `${item.alert.title}（${labels[item.verdict._tag] ?? "已记录"}）`)
+    .join("；");
+}
 
 export async function ensurePatrol(
   commit: (change: (tx: Tx) => Promise<unknown>, context: Context) => Promise<unknown>,

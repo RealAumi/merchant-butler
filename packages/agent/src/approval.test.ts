@@ -49,7 +49,13 @@ describe("approval resume", () => {
     const parked = await first.dashboard();
     const parkedText = parked.messages.map((message) => message.text).join("\n");
     expect(parkedText.includes("Tool result unavailable")).toBe(false);
-    expect(parkedText.includes("还在等你批准")).toBe(true);
+    expect(parked.approvals.some((item) => item.action === "reply_review" && item.taskId)).toBe(
+      true,
+    );
+    expect(
+      parked.tools.some((item) => item.name === "reply_review" && item.status === "waiting") ||
+        parkedText.includes("准备回复评价"),
+    ).toBe(true);
     await first.close();
 
     const second = await openMerchant({

@@ -78,7 +78,6 @@ const GATED: ReadonlySet<string> = new Set<GatedAction>([
 ]);
 
 const PARKED_TOOL_TEXT = "Tool result unavailable: history ends before this call completed.";
-const PENDING_APPROVAL_TEXT = "这一步还在等你批准，工具先停着。";
 
 const TOOL_LABELS: Record<string, string> = {
   query_orders: "查询了最近订单",
@@ -129,6 +128,23 @@ function callsOf(
   }
   return calls;
 }
+
+function titleFromUtterance(text: string): string {
+  const raw = text.trim();
+  if (!raw) return "新对话";
+  if (/叫我/.test(raw)) return "称呼习惯";
+  if (/差评|评价/.test(raw)) return "查看评价";
+  if (/日报|早报/.test(raw)) return "每日早报";
+  if (/库存|少于|提醒我/.test(raw)) return "库存监控";
+  if (/回客券|发券|优惠券/.test(raw)) return "发放回客券";
+  if (/出餐|超时/.test(raw)) return "出餐情况";
+  if (/营业额/.test(raw)) return "营业额";
+  const short = raw.slice(0, 12);
+  return short.length < raw.length ? `${short}…` : short;
+}
+
+const FILLER = /审批卡上确认|在审批卡上|等你批准后再说|可以改金额/;
+const STALE_BRIEF = /这阵子没有新的异常/;
 
 function threadAt(marks: ButlerState["threadMarks"], at: number): string {
   let id = marks[0]?.threadId ?? "main";
@@ -222,7 +238,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
           thread.id === state.activeThreadId
             ? {
                 ...thread,
-                title: thread.title === "新对话" ? text.slice(0, 18) : thread.title,
+                title: thread.title === "新对话" ? titleFromUtterance(text) : thread.title,
                 lastAt: Date.now(),
               }
             : thread,
@@ -349,12 +365,15 @@ async function dashboardOf(
   const messages: Dashboard["messages"] = [];
   const callArgs = new Map<string, { name: string; arguments: Record<string, unknown> }>();
   const toolRows: Dashboard["tools"] = [];
+  const clockSkew = state.clock - Date.now();
+  let expectBrief = false;
   for (const message of view.messages) {
-    const at =
+    const rawAt =
       "timestamp" in message && typeof message.timestamp === "number"
         ? message.timestamp
-        : state.clock;
-    const threadId = threadAt(marks, at);
+        : Date.now();
+    const at = rawAt + clockSkew;
+    const threadId = threadAt(marks, rawAt);
     if (message.role === "assistant") {
       for (const call of callsOf(message.content)) {
         callArgs.set(call.id, call);
@@ -402,13 +421,6 @@ async function dashboardOf(
       }
       if (result.includes(PARKED_TOOL_TEXT)) {
         if (found) (found as { toolStatus?: string }).toolStatus = "waiting";
-        messages.push({
-          id: `pending-${messages.length}`,
-          role: "note",
-          text: PENDING_APPROVAL_TEXT,
-          at,
-          threadId,
-        });
       } else if (found && result) {
         (found as { text: string }).text = `${found.toolLabel ?? found.text}\n${result}`;
         const row = toolRows.find((item) => item.callId === callId || item.name === found.toolName);
@@ -417,36 +429,58 @@ async function dashboardOf(
       continue;
     }
     const text = textOf(message.content).trim();
-    if (!text || text.startsWith("【根因】")) continue;
-    if (text.includes(PARKED_TOOL_TEXT)) {
-      messages.push({
-        id: `pending-${messages.length}`,
-        role: "note",
-        text: PENDING_APPROVAL_TEXT,
-        at,
-        threadId,
-      });
+    if (
+      !text ||
+      text.startsWith("【根因】") ||
+      text.startsWith("【巡检】") ||
+      text.startsWith("【日报】")
+    ) {
+      if (text.startsWith("【日报】")) expectBrief = true;
       continue;
     }
+    if (text.includes(PARKED_TOOL_TEXT)) continue;
     if (message.role === "tool" || message.role === "toolResult") continue;
+    if (message.role !== "user" && FILLER.test(text)) continue;
+    const isBrief = expectBrief && message.role === "assistant";
+    if (isBrief) expectBrief = false;
     messages.push({
-      id: `${message.role}-${messages.length}`,
-      role: message.role === "user" ? "boss" : "butler",
+      id: isBrief ? `brief-${messages.length}` : `${message.role}-${messages.length}`,
+      role: message.role === "user" ? "boss" : isBrief ? "proactive" : "butler",
       text,
       at,
       threadId,
     });
   }
   for (const report of state.reports) {
-    const threadId = threadAt(marks, report.at);
+    if (STALE_BRIEF.test(report.text) || !report.text.trim()) continue;
+    const threadId = threadAt(marks, report.at - clockSkew);
+    // reports already use the demo clock
     messages.push({
       id: report.id,
-      role: report.title === "根因" || report.title === "日报" ? "proactive" : "note",
-      text: daxiangChannel.render(report.text),
+      role: "proactive",
+      text: report.text,
       at: report.at,
       threadId,
     });
   }
+  for (const line of messages) {
+    if (line.role !== "tool" || line.toolStatus === "waiting") continue;
+    const result = line.text.split("\n").slice(1).join("\n").trim();
+    if (!/^已(发出|回复|改价|下架|完成)/.test(result)) continue;
+    const later = messages.some(
+      (item) => item.role === "butler" && item.at >= line.at && !FILLER.test(item.text),
+    );
+    if (later) continue;
+    messages.push({
+      id: `confirm-${line.id}`,
+      role: "butler",
+      text: result,
+      at: line.at + 1,
+      threadId: line.threadId,
+    });
+  }
+  messages.sort((left, right) => left.at - right.at);
+
   const liveTools = live?.tools ?? [];
   const approvals: Dashboard["approvals"] = [];
   for (const tool of liveTools) {

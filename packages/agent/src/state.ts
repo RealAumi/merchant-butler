@@ -3,6 +3,7 @@ import {
   emptySideEffectLog,
   merchantById,
   seedWorld,
+  shanghaiClock,
   type DutyFile,
   type Judgement,
   type MemoryFact,
@@ -90,6 +91,7 @@ export function asState(value: JsonObject | undefined): ButlerState | undefined 
     threadMarks: state.threadMarks ?? [
       { at: state.clock, threadId: state.activeThreadId || "main" },
     ],
+    lastBriefDay: state.lastBriefDay || shanghaiClock(state.clock).dayKey,
   };
 }
 
@@ -116,7 +118,7 @@ export function freshState(merchantId: MerchantId, now: number): ButlerState {
     resumed: false,
     wakeKey: "1",
     patrolTaskId: "",
-    lastBriefDay: "",
+    lastBriefDay: shanghaiClock(now).dayKey,
     judgeTrace: [],
     revision: 0,
     lastScannedRevision: -1,

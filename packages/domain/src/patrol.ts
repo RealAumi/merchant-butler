@@ -199,8 +199,10 @@ export function patrolMerchant(
   const seen = new Set<string>();
   const unique: Alert[] = [];
   for (const alert of alerts.sort((a, b) => a.at - b.at)) {
-    if (seen.has(alert.fingerprint)) continue;
+    const topic = `${alert.kind}:${alert.title}`;
+    if (seen.has(alert.fingerprint) || seen.has(topic)) continue;
     seen.add(alert.fingerprint);
+    seen.add(topic);
     unique.push(alert);
   }
   return unique;
