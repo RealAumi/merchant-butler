@@ -879,17 +879,19 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
                   ),
               ),
       ),
-      split && artifact && dash
-        ? artifactPane(
-            h,
-            artifact,
-            dash.board,
-            dash.clockLabel,
-            Message.PressedCloseArtifact(),
-            (action, payload) =>
-              Message.PressedPropose({ action, payload: JSON.stringify(payload) }),
-          )
-        : h.span(),
+      ...(split && artifact && dash
+        ? [
+            artifactPane(
+              h,
+              artifact,
+              dash.board,
+              dash.clockLabel,
+              Message.PressedCloseArtifact(),
+              (action, payload) =>
+                Message.PressedPropose({ action, payload: JSON.stringify(payload) }),
+            ),
+          ]
+        : []),
     ),
     ...overlays,
   );
