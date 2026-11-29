@@ -204,6 +204,19 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
             "这阵子没有新的异常。";
           reports.unshift({ id: `brief-${day}`, title: "日报", text: loud, at: state.clock });
         }
+        const digests = judgements.filter((item) => item.verdict._tag === "Digest");
+        if (digests.length > 0) {
+          const text = digests
+            .map((item) => `${item.alert.title}。${item.verdict.reason}`)
+            .join("\n");
+          const id = `digest-${day}-${digests.map((item) => item.alert.id).join("-")}`.slice(
+            0,
+            120,
+          );
+          if (!reports.some((report) => report.id === id)) {
+            reports.unshift({ id, title: "摘要", text, at: state.clock });
+          }
+        }
         const history = [
           ...state.history,
           ...judgements.map((judgement) => ({
