@@ -36,7 +36,9 @@ function promptFor(judgement: Judgement): string | null {
 }
 
 function nextRealWake(state: ButlerState, now: number): number {
-  const times = state.routines.filter((routine) => routine.enabled).map((routine) => nextShanghaiTime(now, routine.time));
+  const times = state.routines
+    .filter((routine) => routine.enabled)
+    .map((routine) => nextShanghaiTime(now, routine.time));
   const soonest = times.length === 0 ? now + 6 * 60 * 60 * 1000 : Math.min(...times);
   return Math.max(soonest, now + 20_000);
 }
@@ -45,7 +47,10 @@ async function judgeAlerts(
   state: ButlerState,
   merchantId: MerchantId,
 ): Promise<{ readonly judgements: Judgement[]; readonly trace: ButlerState["judgeTrace"] }> {
-  const alerts = patrolMerchant(state.world, merchantId, state.clock);
+  const alerts = patrolMerchant(state.world, merchantId, state.clock, {
+    duties: state.duties,
+    watches: state.watches,
+  });
   const judgements: Judgement[] = [];
   const trace: ButlerState["judgeTrace"] = [];
   let history = state.history;
@@ -65,7 +70,12 @@ async function judgeAlerts(
     judgements.push({ alert, verdict: refined.verdict });
     history = [
       ...history,
-      { fingerprint: alert.fingerprint, kind: alert.kind, at: state.clock, verdict: refined.verdict._tag },
+      {
+        fingerprint: alert.fingerprint,
+        kind: alert.kind,
+        at: state.clock,
+        verdict: refined.verdict._tag,
+      },
     ];
   }
   return { judgements, trace };
@@ -81,7 +91,9 @@ export const Analyze = defineTask<CauseInput, CauseState, null>({
         const existing = await tx.scanConversations({ ownerTaskId: task.id }, 1);
         const found = existing.items[0];
         if (found !== undefined) return found.id;
-        const created = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
+        const created = await tx.createConversation({
+          ownership: { kind: "task", taskId: task.id },
+        });
         return created.id;
       }, context);
       const handle = await runtime.conversation(child, context);
@@ -118,15 +130,24 @@ export const Analyze = defineTask<CauseInput, CauseState, null>({
         if (state !== undefined) {
           writeState(doc, {
             ...state,
-            reports: [{ id: `cause-${task.input.id}`, title: "根因", text: conclusion, at: state.clock }, ...state.reports].slice(0, 30),
+            reports: [
+              { id: `cause-${task.input.id}`, title: "根因", text: conclusion, at: state.clock },
+              ...state.reports,
+            ].slice(0, 30),
           });
         }
-        return { status: "terminal" as const, outcome: { status: "completed" as const, result: null } };
+        return {
+          status: "terminal" as const,
+          outcome: { status: "completed" as const, result: null },
+        };
       }, context);
     },
   },
   abort: async (_task, runtime, context) => {
-    await runtime.commit(() => ({ status: "terminal" as const, outcome: { status: "aborted" as const } }), context);
+    await runtime.commit(
+      () => ({ status: "terminal" as const, outcome: { status: "aborted" as const } }),
+      context,
+    );
   },
 });
 
@@ -136,7 +157,9 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
   initial: () => ({ phase: "scan" }),
   phases: {
     scan: async (task, runtime, context) => {
-      const merchantId: MerchantId = isMerchantId(task.input.merchantId) ? task.input.merchantId : "wang-noodle";
+      const merchantId: MerchantId = isMerchantId(task.input.merchantId)
+        ? task.input.merchantId
+        : "wang-noodle";
       const loaded = asState(await runtime.snapshot(ButlerDoc, runtime.conversationId, context));
       const state = loaded ?? freshState(merchantId, runtime.now());
       const seenRevision = state.revision ?? 0;
@@ -158,7 +181,8 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
         }
         const spoken = judgements.map(promptFor).find((prompt) => prompt !== null);
         if (spoken !== undefined && handle !== undefined) {
-          const fingerprint = judgements.find((judgement) => promptFor(judgement) === spoken)?.alert.fingerprint;
+          const fingerprint = judgements.find((judgement) => promptFor(judgement) === spoken)?.alert
+            .fingerprint;
           try {
             await handle.admit(tx, {
               type: "input",
@@ -171,9 +195,13 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
         }
         const day = shanghaiClock(state.clock).dayKey;
         const reports = [...state.reports];
-        const brief = state.routines.find((routine) => routine.kind === "daily_brief" && routine.enabled);
+        const brief = state.routines.find(
+          (routine) => routine.kind === "daily_brief" && routine.enabled,
+        );
         if (brief !== undefined && state.lastBriefDay !== day) {
-          const loud = judgements.map((item) => `${item.verdict._tag} ${item.alert.title}`).join("；") || "这阵子没有新的异常。";
+          const loud =
+            judgements.map((item) => `${item.verdict._tag} ${item.alert.title}`).join("；") ||
+            "这阵子没有新的异常。";
           reports.unshift({ id: `brief-${day}`, title: "日报", text: loud, at: state.clock });
         }
         const history = [
@@ -193,7 +221,10 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           judgeTrace: judged.trace,
           reports: [
             ...judgements
-              .filter((judgement) => judgement.verdict._tag === "Interrupt" || judgement.verdict._tag === "Approval")
+              .filter(
+                (judgement) =>
+                  judgement.verdict._tag === "Interrupt" || judgement.verdict._tag === "Approval",
+              )
               .map((judgement) => ({
                 id: `cause-${judgement.alert.id}`,
                 title: "根因",
@@ -219,7 +250,10 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
     },
   },
   abort: async (_task, runtime, context) => {
-    await runtime.commit(() => ({ status: "terminal" as const, outcome: { status: "aborted" as const } }), context);
+    await runtime.commit(
+      () => ({ status: "terminal" as const, outcome: { status: "aborted" as const } }),
+      context,
+    );
   },
 });
 
@@ -229,7 +263,10 @@ export async function ensurePatrol(
   merchantId: MerchantId,
 ): Promise<void> {
   await commit(async (tx) => {
-    const found = await tx.scanTasks({ conversationId: conversationId as never, kind: "butler.patrol" }, 8);
+    const found = await tx.scanTasks(
+      { conversationId: conversationId as never, kind: "butler.patrol" },
+      8,
+    );
     if (found.items.some((item) => item.state.status !== "terminal")) return;
     await tx.createTask(
       Patrol,

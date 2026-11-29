@@ -10,6 +10,8 @@ import {
   type Routine,
   type SideEffectLog,
   type SurfacedMark,
+  type Watch,
+  type ChatThread,
   type World,
 } from "@butler/domain";
 
@@ -33,6 +35,11 @@ export interface ButlerState {
   duties: DutyFile;
   memory: MemoryFact[];
   routines: Routine[];
+  watches: Watch[];
+  threads: ChatThread[];
+  activeThreadId: string;
+  approvalEdits: Record<string, Record<string, string | number | boolean>>;
+  threadMarks: { at: number; threadId: string }[];
   history: SurfacedMark[];
   judgements: Judgement[];
   world: World;
@@ -71,7 +78,19 @@ export const ButlerDoc = defineDoc<JsonObject>({
 
 export function asState(value: JsonObject | undefined): ButlerState | undefined {
   if (value === undefined || value["ready"] !== true) return undefined;
-  return value as unknown as ButlerState;
+  const state = value as unknown as ButlerState;
+  return {
+    ...state,
+    watches: state.watches ?? [],
+    threads: state.threads?.length
+      ? state.threads
+      : [{ id: "main", title: "新对话", createdAt: state.clock, lastAt: state.clock }],
+    activeThreadId: state.activeThreadId || "main",
+    approvalEdits: state.approvalEdits ?? {},
+    threadMarks: state.threadMarks ?? [
+      { at: state.clock, threadId: state.activeThreadId || "main" },
+    ],
+  };
 }
 
 export function freshState(merchantId: MerchantId, now: number): ButlerState {
@@ -83,6 +102,11 @@ export function freshState(merchantId: MerchantId, now: number): ButlerState {
     duties: structuredClone(merchant.duties),
     memory: merchant.memory.map((fact) => ({ ...fact })),
     routines: merchant.routines.map((routine) => ({ ...routine })),
+    watches: [],
+    threads: [{ id: "main", title: "新对话", createdAt: now, lastAt: now }],
+    activeThreadId: "main",
+    approvalEdits: {},
+    threadMarks: [{ at: now, threadId: "main" }],
     history: [],
     judgements: [],
     world: seedWorld(now),

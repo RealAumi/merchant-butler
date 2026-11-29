@@ -10,17 +10,22 @@ import {
 import {
   applyScenario,
   formatShanghai,
+  injectDevEvent,
   isGatedAction,
   loudest,
   merchantById,
   scenarioClock,
   seedWorld,
+  tickWorld,
   type Dashboard,
+  type DevEvent,
   type DutyFile,
   type GatedAction,
+  type MemoryFact,
   type MerchantId,
   type Routine,
   type ScenarioId,
+  type Watch,
 } from "@butler/domain";
 import { daxiangChannel } from "./channels.ts";
 import { bindJudge } from "./refine.ts";
@@ -43,21 +48,54 @@ export interface MerchantHandle {
   readonly choice: ModelChoice;
   dashboard(): Promise<Dashboard>;
   chat(text: string, requestId: string): Promise<{ readonly submissionId: string }>;
-  decide(taskId: string, callId: string, allow: boolean): Promise<string>;
+  decide(
+    taskId: string,
+    callId: string,
+    allow: boolean,
+    payload?: Record<string, string | number | boolean>,
+  ): Promise<string>;
   saveDuties(duties: DutyFile): Promise<void>;
   remember(text: string): Promise<void>;
+  updateMemory(facts: readonly MemoryFact[]): Promise<void>;
   saveRoutines(routines: readonly Routine[]): Promise<void>;
+  saveWatches(watches: readonly Watch[]): Promise<void>;
+  newThread(): Promise<string>;
+  openThread(id: string): Promise<void>;
   inject(scenario: ScenarioId): Promise<void>;
+  injectEvent(event: DevEvent): Promise<void>;
+  tick(minutes: number): Promise<void>;
+  ackResume(): Promise<void>;
   markResumed(): Promise<void>;
   resume(): void;
   close(): Promise<void>;
 }
 
-const GATED: ReadonlySet<string> = new Set<GatedAction>(["reply_review", "change_price", "delist_dish", "issue_coupon"]);
+const GATED: ReadonlySet<string> = new Set<GatedAction>([
+  "reply_review",
+  "change_price",
+  "delist_dish",
+  "issue_coupon",
+]);
 
-/** pi-durable inserts this while a parked tool has no committed result yet. */
 const PARKED_TOOL_TEXT = "Tool result unavailable: history ends before this call completed.";
 const PENDING_APPROVAL_TEXT = "这一步还在等你批准，工具先停着。";
+
+const TOOL_LABELS: Record<string, string> = {
+  query_orders: "查询了最近订单",
+  query_prep: "查看了出餐情况",
+  query_reviews: "阅读了顾客评价",
+  query_inventory: "核对了库存",
+  query_revenue: "查看了今日营业额",
+  save_memory: "记下了一条记忆",
+  delete_memory: "删除了一条记忆",
+  create_routine: "安排了例行任务",
+  set_routine: "更新了例行任务",
+  create_watch: "设置了监控",
+  reply_review: "准备回复评价",
+  change_price: "准备改价",
+  delist_dish: "准备下架菜品",
+  issue_coupon: "准备发放优惠券",
+};
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
@@ -71,21 +109,33 @@ function textOf(content: unknown): string {
     .join("");
 }
 
-function callsOf(content: unknown): { readonly id: string; readonly name: string; readonly arguments: Record<string, unknown> }[] {
+function callsOf(
+  content: unknown,
+): { readonly id: string; readonly name: string; readonly arguments: Record<string, unknown> }[] {
   if (!Array.isArray(content)) return [];
   const calls = [];
   for (const block of content) {
-    if (!block || typeof block !== "object" || !("type" in block) || block.type !== "toolCall") continue;
+    if (!block || typeof block !== "object" || !("type" in block) || block.type !== "toolCall")
+      continue;
     if (!("id" in block) || !("name" in block)) continue;
     calls.push({
       id: String(block.id),
       name: String(block.name),
-      arguments: "arguments" in block && block.arguments && typeof block.arguments === "object"
-        ? (block.arguments as Record<string, unknown>)
-        : {},
+      arguments:
+        "arguments" in block && block.arguments && typeof block.arguments === "object"
+          ? (block.arguments as Record<string, unknown>)
+          : {},
     });
   }
   return calls;
+}
+
+function threadAt(marks: ButlerState["threadMarks"], at: number): string {
+  let id = marks[0]?.threadId ?? "main";
+  for (const mark of marks) {
+    if (mark.at <= at) id = mark.threadId;
+  }
+  return id;
 }
 
 export async function openMerchant(options: OpenMerchantOptions): Promise<MerchantHandle> {
@@ -108,7 +158,10 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         compaction: { enabled: false },
       },
       onReport: (report) => {
-        const error = "error" in report && report.error instanceof Error ? report.error.stack : JSON.stringify(report);
+        const error =
+          "error" in report && report.error instanceof Error
+            ? report.error.stack
+            : JSON.stringify(report);
         console.error("harness report", String(error).slice(0, 800));
       },
     },
@@ -117,8 +170,9 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
   const root = await harness.root(context, {
     agent: {
       model: { provider: prepared.choice.provider, modelId: prepared.choice.modelId },
-      instructions: "用中文短句。只使用业务工具。改价、下架、回复差评、发券必须等老板批准。",
-      maxTurns: 6,
+      instructions:
+        "你是美团餐饮商户的智能管家。用自然、简洁的中文跟老板说话。只使用业务工具。改价、下架、回复差评、发券必须等老板批准。",
+      maxTurns: 10,
     },
   });
   await harness.commit(async (tx) => {
@@ -141,6 +195,20 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     }, context);
   }
 
+  async function wakePatrol(reason: string): Promise<void> {
+    const after = await readState();
+    let taskId = after.patrolTaskId;
+    if (!taskId) {
+      const inspection = await harness.inspect(context);
+      const found = inspection.tasks.find((task) => task.record.kind === "butler.patrol");
+      taskId = found === undefined ? "" : String(found.record.id);
+    }
+    if (taskId) {
+      await harness.signal(taskId as never, Injected, after.wakeKey, { reason }, context);
+    }
+    harness.resume();
+  }
+
   return {
     merchantId: options.merchantId,
     choice: prepared.choice,
@@ -148,10 +216,28 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     close: () => harness.close(context),
     dashboard: () => dashboardOf(harness, root, options, prepared.choice, context),
     async chat(text, requestId) {
+      await edit((state) => ({
+        ...state,
+        threads: state.threads.map((thread) =>
+          thread.id === state.activeThreadId
+            ? {
+                ...thread,
+                title: thread.title === "新对话" ? text.slice(0, 18) : thread.title,
+                lastAt: Date.now(),
+              }
+            : thread,
+        ),
+      }));
       const submission = await root.submit({ type: "input", content: text, requestId }, context);
       return { submissionId: submission.id };
     },
-    async decide(taskId, callId, allow) {
+    async decide(taskId, callId, allow, payload) {
+      if (payload) {
+        await edit((state) => ({
+          ...state,
+          approvalEdits: { ...state.approvalEdits, [callId]: payload },
+        }));
+      }
       return harness.signal(taskId as never, Approval, callId, { allow }, context);
     },
     async saveDuties(duties) {
@@ -160,11 +246,39 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     async remember(text) {
       await edit((state) => ({
         ...state,
-        memory: [...state.memory, { id: `boss-${state.memory.length + 1}`, text, source: "boss", at: state.clock }],
+        memory: [
+          ...state.memory,
+          { id: `boss-${state.memory.length + 1}`, text, source: "boss", at: state.clock },
+        ],
       }));
+    },
+    async updateMemory(facts) {
+      await edit((state) => ({ ...state, memory: [...facts] }));
     },
     async saveRoutines(routines) {
       await edit((state) => ({ ...state, routines: [...routines] }));
+    },
+    async saveWatches(watches) {
+      await edit((state) => ({ ...state, watches: [...watches] }));
+    },
+    async newThread() {
+      const id = `thread-${Date.now()}`;
+      const now = Date.now();
+      await edit((state) => ({
+        ...state,
+        threads: [...state.threads, { id, title: "新对话", createdAt: now, lastAt: now }],
+        activeThreadId: id,
+        threadMarks: [...state.threadMarks, { at: now, threadId: id }],
+      }));
+      return id;
+    },
+    async openThread(id) {
+      const now = Date.now();
+      await edit((state) => ({
+        ...state,
+        activeThreadId: id,
+        threadMarks: [...state.threadMarks, { at: now, threadId: id }],
+      }));
     },
     async inject(scenario) {
       const clock = scenarioClock(scenario);
@@ -178,17 +292,39 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         judgements: [],
         judgeTrace: [],
       }));
-      const after = await readState();
-      let taskId = after.patrolTaskId;
-      if (!taskId) {
-        const inspection = await harness.inspect(context);
-        const found = inspection.tasks.find((task) => task.record.kind === "butler.patrol");
-        taskId = found === undefined ? "" : String(found.record.id);
-      }
-      if (taskId) {
-        await harness.signal(taskId as never, Injected, after.wakeKey, { reason: scenario }, context);
-      }
-      harness.resume();
+      await wakePatrol(scenario);
+    },
+    async injectEvent(event) {
+      await edit((state) => ({
+        ...state,
+        revision: (state.revision ?? 0) + 1,
+        world: injectDevEvent(state.world, options.merchantId, state.clock, event),
+        history: [],
+        judgements: [],
+        judgeTrace: [],
+      }));
+      await wakePatrol(event);
+    },
+    async tick(minutes) {
+      const delta = Math.max(1, minutes) * 60_000;
+      await edit((state) => {
+        const clock = state.clock + delta;
+        return {
+          ...state,
+          revision: (state.revision ?? 0) + 1,
+          clock,
+          world: tickWorld(
+            state.world,
+            options.merchantId,
+            clock,
+            Math.min(8, Math.max(1, Math.round(minutes / 15))),
+          ),
+        };
+      });
+      await wakePatrol(`tick:${minutes}`);
+    },
+    async ackResume() {
+      await edit((state) => ({ ...state, resumed: false }));
     },
     async markResumed() {
       await edit((state) => ({ ...state, resumed: true }));
@@ -204,53 +340,153 @@ async function dashboardOf(
   context: Context,
 ): Promise<Dashboard> {
   const merchant = merchantById(options.merchantId);
-  const state = asState(await harness.snapshot(ButlerDoc, root.id, context)) ?? freshState(options.merchantId, Date.now());
+  const state =
+    asState(await harness.snapshot(ButlerDoc, root.id, context)) ??
+    freshState(options.merchantId, Date.now());
   const live = await harness.snapshot(LiveDoc, root.id, context);
   const view = await root.context(context);
-  const messages = [];
+  const marks = state.threadMarks;
+  const messages: Dashboard["messages"] = [];
   const callArgs = new Map<string, { name: string; arguments: Record<string, unknown> }>();
+  const toolRows: Dashboard["tools"] = [];
   for (const message of view.messages) {
-    const text = textOf(message.content).trim();
+    const at =
+      "timestamp" in message && typeof message.timestamp === "number"
+        ? message.timestamp
+        : state.clock;
+    const threadId = threadAt(marks, at);
     if (message.role === "assistant") {
-      for (const call of callsOf(message.content)) callArgs.set(call.id, call);
+      for (const call of callsOf(message.content)) {
+        callArgs.set(call.id, call);
+        toolRows.push({
+          callId: call.id,
+          name: call.name,
+          label: TOOL_LABELS[call.name] ?? call.name,
+          status: "done",
+          detail: JSON.stringify(call.arguments),
+        });
+        messages.push({
+          id: `tool-${call.id}`,
+          role: "tool",
+          text: TOOL_LABELS[call.name] ?? call.name,
+          at,
+          threadId,
+          toolName: call.name,
+          toolLabel: TOOL_LABELS[call.name] ?? call.name,
+          toolStatus: "done",
+        });
+      }
     }
+    const role = String((message as { role?: string }).role);
+    if (role === "tool" || role === "toolResult") {
+      const result = textOf(message.content).trim();
+      const raw = message as {
+        toolCallId?: string;
+        callId?: string;
+        toolName?: string;
+        name?: string;
+      };
+      const callId = String(raw.toolCallId ?? raw.callId ?? "");
+      let found: (typeof messages)[number] | undefined;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const line = messages[i];
+        if (
+          line &&
+          line.role === "tool" &&
+          (line.id === `tool-${callId}` ||
+            (!callId && line.toolName === (raw.toolName ?? raw.name)))
+        ) {
+          found = line;
+          break;
+        }
+      }
+      if (result.includes(PARKED_TOOL_TEXT)) {
+        if (found) (found as { toolStatus?: string }).toolStatus = "waiting";
+        messages.push({
+          id: `pending-${messages.length}`,
+          role: "note",
+          text: PENDING_APPROVAL_TEXT,
+          at,
+          threadId,
+        });
+      } else if (found && result) {
+        (found as { text: string }).text = `${found.toolLabel ?? found.text}\n${result}`;
+        const row = toolRows.find((item) => item.callId === callId || item.name === found.toolName);
+        if (row) (row as { detail: string }).detail = result;
+      }
+      continue;
+    }
+    const text = textOf(message.content).trim();
     if (!text || text.startsWith("【根因】")) continue;
     if (text.includes(PARKED_TOOL_TEXT)) {
       messages.push({
         id: `pending-${messages.length}`,
-        role: "note" as const,
+        role: "note",
         text: PENDING_APPROVAL_TEXT,
-        at: "timestamp" in message && typeof message.timestamp === "number" ? message.timestamp : state.clock,
+        at,
+        threadId,
       });
       continue;
     }
+    if (message.role === "tool" || message.role === "toolResult") continue;
     messages.push({
       id: `${message.role}-${messages.length}`,
-      role: message.role === "user" ? ("boss" as const) : ("butler" as const),
-      text: message.role === "user" ? text : text,
-      at: "timestamp" in message && typeof message.timestamp === "number" ? message.timestamp : state.clock,
+      role: message.role === "user" ? "boss" : "butler",
+      text,
+      at,
+      threadId,
     });
   }
   for (const report of state.reports) {
-    messages.push({ id: report.id, role: "note" as const, text: daxiangChannel.render(report.text), at: report.at });
+    const threadId = threadAt(marks, report.at);
+    messages.push({
+      id: report.id,
+      role: report.title === "根因" || report.title === "日报" ? "proactive" : "note",
+      text: daxiangChannel.render(report.text),
+      at: report.at,
+      threadId,
+    });
   }
-  const tools = live?.tools ?? [];
-  const approvals = [];
-  for (const tool of tools) {
-    if (tool.status !== "sleeping" || !GATED.has(tool.name) || !isGatedAction(tool.name)) continue;
+  const liveTools = live?.tools ?? [];
+  const approvals: Dashboard["approvals"] = [];
+  for (const tool of liveTools) {
+    const threadId = state.activeThreadId;
     const args = callArgs.get(tool.callId);
-    const detail = args ? JSON.stringify(args.arguments) : tool.name;
+    const payload = { ...(args?.arguments ?? {}), ...(state.approvalEdits[tool.callId] ?? {}) };
+    const detail = Object.keys(payload).length ? JSON.stringify(payload) : tool.name;
+    const activity = {
+      callId: tool.callId,
+      name: tool.name,
+      label: TOOL_LABELS[tool.name] ?? tool.name,
+      status: (tool.status === "sleeping" && GATED.has(tool.name)
+        ? "waiting"
+        : tool.status === "completed"
+          ? "done"
+          : "running") as "running" | "done" | "waiting",
+      detail,
+    };
+    const existing = toolRows.findIndex((row) => row.callId === tool.callId);
+    if (existing >= 0) toolRows[existing] = activity;
+    else toolRows.push(activity);
+    if (tool.status !== "sleeping" || !GATED.has(tool.name) || !isGatedAction(tool.name)) continue;
     approvals.push({
       taskId: String(tool.taskId ?? ""),
       callId: tool.callId,
       action: tool.name,
       title: actionTitle(tool.name),
       detail,
+      payload,
+      threadId,
     });
   }
-  const partialRaw = textOf(live?.generation?.message && "content" in live.generation.message ? live.generation.message.content : undefined);
+  const partialRaw = textOf(
+    live?.generation?.message && "content" in live.generation.message
+      ? live.generation.message.content
+      : undefined,
+  );
   const partial = partialRaw.includes(PARKED_TOOL_TEXT) ? "" : partialRaw;
-  const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) => rows.filter((row) => row.merchantId === options.merchantId);
+  const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) =>
+    rows.filter((row) => row.merchantId === options.merchantId);
   const revenue = mine(state.world.revenue)[0];
   return {
     merchantId: options.merchantId,
@@ -262,20 +498,41 @@ async function dashboardOf(
     duties: state.duties,
     memory: state.memory,
     routines: state.routines,
+    watches: state.watches,
+    threads: state.threads,
+    activeThreadId: state.activeThreadId,
     messages,
     partial,
     approvals,
+    tools: toolRows,
     judgements: state.judgements,
     reports: state.reports,
-    daxiang: state.reports.map((report) => ({ text: daxiangChannel.render(report.text), at: report.at })),
+    daxiang: state.reports.map((report) => ({
+      text: daxiangChannel.render(report.text),
+      at: report.at,
+    })),
     resumed: state.resumed,
     runtime: options.runtime,
     model: choice.label,
+    llm: choice.mode,
     patrol: { status: state.patrolTaskId ? "已排班" : "启动中", until: null },
+    connections: [
+      {
+        id: "meituan",
+        name: "美团商家端",
+        detail: "订单、评价、库存、营业额（演示数据）",
+        connected: true,
+      },
+      { id: "daxiang", name: "大象", detail: "店内工作沟通（模拟通道）", connected: true },
+    ],
     stats: {
       orders: mine(state.world.orders).length,
-      badReviews: mine(state.world.reviews).filter((review) => review.rating <= state.duties.thresholds.badReviewRating).length,
-      lowStock: mine(state.world.skus).filter((sku) => sku.quantity < state.duties.thresholds.inventoryUnits).map((sku) => sku.name),
+      badReviews: mine(state.world.reviews).filter(
+        (review) => review.rating <= state.duties.thresholds.badReviewRating,
+      ).length,
+      lowStock: mine(state.world.skus)
+        .filter((sku) => sku.quantity < state.duties.thresholds.inventoryUnits)
+        .map((sku) => sku.name),
       revenue: revenue?.amount ?? 0,
       baseline: revenue?.baseline ?? 0,
       applied: state.effects.receipts.length,
