@@ -352,7 +352,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         const found = inspection.tasks.find(
           (task) =>
             task.record.kind === "butler.patrol" &&
-            String(task.record.conversationId ?? "") === item.conversationId,
+            String(task.record.conversationId ?? "") === String(item.conversationId),
         );
         taskId = found === undefined ? "" : String(found.record.id);
       }
@@ -395,11 +395,11 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     }
   }
 
-  async function bumpRoster(
+  function bumpRoster(
     shop: MerchantState,
     employeeId: EmployeeId,
     patch: Partial<MerchantState["installed"][number]>,
-  ): Promise<MerchantState> {
+  ): MerchantState {
     return {
       ...shop,
       installed: shop.installed.map((item) =>

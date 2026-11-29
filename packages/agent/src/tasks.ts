@@ -3,7 +3,6 @@ import { defineTask, SubmissionSettled, type Context, type Tx } from "@earendil-
 import {
   catalogPrompt,
   defaultDailyArtifact,
-  formatShanghai,
   isMerchantId,
   judgeAlert,
   nextShanghaiTime,
@@ -334,7 +333,22 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
             }
           }
         }
-        if (admitted && nextShop.activeEmployeeId !== state.employeeId) {
+        if (dueBrief) {
+          nextShop = {
+            ...nextShop,
+            installed: nextShop.installed.map((row) =>
+              row.conversationId === runtime.conversationId
+                ? {
+                    ...row,
+                    unread:
+                      nextShop.activeEmployeeId === state.employeeId ? row.unread : row.unread + 1,
+                    lastText: "今日简报已放到活看板里",
+                    lastAt: state.clock,
+                  }
+                : row,
+            ),
+          };
+        } else if (admitted && nextShop.activeEmployeeId !== state.employeeId) {
           nextShop = {
             ...nextShop,
             installed: nextShop.installed.map((row) =>
@@ -379,7 +393,11 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           revision: state.revision ?? 0,
           lastScannedRevision: state.revision ?? 0,
         });
-        writeMerchant(shopDoc, patchShop(nextShop, state));
+        const liveShop = asMerchant(shopDoc);
+        writeMerchant(shopDoc, {
+          ...patchShop(nextShop, state),
+          activeEmployeeId: liveShop?.activeEmployeeId ?? nextShop.activeEmployeeId,
+        });
         return {
           status: "sleeping" as const,
           until: nextRealWake(state, runtime.now()),
@@ -397,62 +415,6 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
     );
   },
 });
-
-function briefContext(
-  state: ButlerState,
-  merchantId: MerchantId,
-  judgements: readonly Judgement[],
-): string {
-  const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) =>
-    rows.filter((row) => row.merchantId === merchantId);
-  const revenue = mine(state.world.revenue)[0];
-  const orders = mine(state.world.orders);
-  const reviews = mine(state.world.reviews);
-  const skus = mine(state.world.skus);
-  const todo =
-    judgementsText(judgements) ||
-    (state.watches.filter((watch) => watch.enabled).length
-      ? `已设监控：${state.watches
-          .filter((watch) => watch.enabled)
-          .map((watch) => `${watch.label}（阈值 ${watch.threshold}）`)
-          .join("、")}`
-      : "没有紧急待办");
-  return [
-    `时间：${formatShanghai(state.clock)}`,
-    `营业额：今日 ${revenue?.amount ?? 0} 元，平时约 ${revenue?.baseline ?? 0} 元。`,
-    `订单：共 ${orders.length} 单。` +
-      (orders.length
-        ? orders
-            .slice(0, 8)
-            .map((order) => `${order.dish} 出餐 ${order.prepMinutes} 分钟`)
-            .join("；")
-        : ""),
-    `评价：` +
-      (reviews.length
-        ? reviews
-            .map((review) => `${review.rating} 星 ${review.dish}，${review.author}：${review.text}`)
-            .join("；")
-        : "暂无新评价"),
-    `库存：` +
-      (skus.length
-        ? skus.map((sku) => `${sku.name} ${sku.quantity}${sku.unit}`).join("；")
-        : "暂无库存数据"),
-    `待办：${todo}`,
-  ].join("\n");
-}
-
-function judgementsText(judgements: readonly Judgement[]): string {
-  const labels: Record<string, string> = {
-    Silent: "已静默",
-    Digest: "已收进摘要",
-    Interrupt: "需告知老板",
-    Approval: "待老板批准",
-  };
-  return judgements
-    .map((item) => `${item.alert.title}（${labels[item.verdict._tag] ?? "已记录"}）`)
-    .join("；");
-}
-
 export async function ensurePatrol(
   commit: (change: (tx: Tx) => Promise<unknown>, context: Context) => Promise<unknown>,
   conversationId: number,

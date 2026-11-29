@@ -283,7 +283,7 @@ export function freshEmployee(
     resumed: false,
     wakeKey: "1",
     patrolTaskId: "",
-    lastBriefDay: shanghaiClock(shop?.clock ?? now).dayKey,
+    lastBriefDay: "",
     judgeTrace: [],
     revision: shop?.revision ?? 0,
     lastScannedRevision: -1,
