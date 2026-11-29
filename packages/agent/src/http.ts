@@ -19,6 +19,7 @@ import {
   type MerchantId,
   type Routine,
   type Watch,
+  coercePayload,
 } from "@butler/domain";
 import { Schema } from "effect";
 import type { MerchantHandle } from "./session.ts";
@@ -48,12 +49,7 @@ async function bodyOf(request: Request): Promise<unknown> {
 
 function asPayload(value: unknown): Record<string, string | number | boolean> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string | number | boolean> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof item === "string" || typeof item === "number" || typeof item === "boolean")
-      out[key] = item;
-  }
-  return out;
+  return coercePayload(value);
 }
 
 export async function handleApi(request: Request, desk: Desk): Promise<Response> {

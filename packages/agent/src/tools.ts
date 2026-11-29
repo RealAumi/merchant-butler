@@ -16,6 +16,7 @@ import {
   applyRestock,
   applySideEffect,
   canUseTool,
+  coercePayload,
   employeeTemplate,
   idempotencyKey,
   isEmployeeId,
@@ -46,8 +47,8 @@ const HOUR = 60 * 60 * 1000;
 
 export const Approval = defineSignal({
   name: "butler.approval",
-  version: 1,
-  schema: obj({ allow: bool() }),
+  version: 2,
+  schema: obj({ allow: bool(), edits: str() }),
 });
 
 export const Injected = defineSignal({
@@ -530,6 +531,19 @@ export function createButlerExtension(merchantId: MerchantId, tasks: readonly An
   });
 }
 
+function parseSignalEdits(signal: unknown): Record<string, string | number | boolean> {
+  if (!signal || typeof signal !== "object") return {};
+  const value = "value" in signal ? (signal as { value?: unknown }).value : signal;
+  if (!value || typeof value !== "object") return {};
+  const edits = "edits" in value ? (value as { edits?: unknown }).edits : undefined;
+  if (typeof edits !== "string" || !edits) return {};
+  try {
+    return coercePayload(JSON.parse(edits) as unknown);
+  } catch {
+    return {};
+  }
+}
+
 function gatedTool<P extends object>(
   merchantId: MerchantId,
   name: GatedAction,
@@ -544,8 +558,16 @@ function gatedTool<P extends object>(
     execute: async (args, api, context) => {
       const state = await load(api, context);
       if (state === undefined) return text("店档还没准备好。");
-      const edited = state.approvalEdits[api.callId];
-      const payload = { ...(args as Record<string, string | number | boolean>), ...(edited ?? {}) };
+      const signal = await api.readSignal(Approval, api.callId, context);
+      const fromSignal = parseSignalEdits(signal);
+      const edited = {
+        ...(state.approvalEdits[api.callId] ?? {}),
+        ...fromSignal,
+      };
+      const payload = coercePayload({
+        ...(args as Record<string, string | number | boolean>),
+        ...edited,
+      });
       const key = idempotencyKey(merchantId, String(api.taskId), api.callId);
       const request: SideEffectRequest = {
         key,

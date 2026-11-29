@@ -18,8 +18,15 @@ function describe(request: SideEffectRequest): string {
       return `已把 ${String(request.payload.name ?? "菜品")} 改成 ${String(request.payload.price ?? "")} 元`;
     case "delist_dish":
       return `已下架 ${String(request.payload.name ?? "菜品")}`;
-    case "issue_coupon":
-      return `已发出 ${String(request.payload.name ?? "优惠券")} × ${String(request.payload.stock ?? "")}`;
+    case "issue_coupon": {
+      const name = String(request.payload.name ?? "优惠券");
+      const stock = String(request.payload.stock ?? "");
+      const amount = request.payload.amount;
+      if (amount !== undefined && amount !== "") {
+        return `已发出 ${String(amount)} 元${name} ${stock} 张`;
+      }
+      return `已发出 ${name} × ${stock}`;
+    }
     case "restock":
       return `已补货 ${String(request.payload.name ?? "原料")} ${String(request.payload.quantity ?? "")}${String(request.payload.unit ?? "份")}`;
     default: {

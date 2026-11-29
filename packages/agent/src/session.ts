@@ -13,6 +13,7 @@ import {
   buildLiveBoard,
   EMPLOYEE_CATALOG,
   employeeTemplate,
+  employeePreview,
   formatShanghai,
   injectDevEvent,
   isGatedAction,
@@ -442,14 +443,21 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       return { submissionId: submission.id };
     },
     async decide(taskId, callId, allow, payload) {
-      if (payload) {
+      const edits = payload ?? {};
+      if (Object.keys(edits).length > 0) {
         const ref = await activeRef();
         await editEmployee(ref.conversationId, (state) => ({
           ...state,
-          approvalEdits: { ...state.approvalEdits, [callId]: payload },
+          approvalEdits: { ...state.approvalEdits, [callId]: edits },
         }));
       }
-      return harness.signal(taskId as never, Approval, callId, { allow }, context);
+      return harness.signal(
+        taskId as never,
+        Approval,
+        callId,
+        { allow, edits: JSON.stringify(edits) },
+        context,
+      );
     },
     async saveDuties(duties) {
       const ref = await activeRef();
@@ -794,7 +802,7 @@ async function dashboardOf(
   const liveTools = live?.tools ?? [];
   const approvals: Dashboard["approvals"] = [];
   for (const tool of liveTools) {
-    const threadId = state.employeeId;
+    const threadId = state.activeThreadId || "main";
     const args = callArgs.get(tool.callId);
     const payload = { ...(args?.arguments ?? {}), ...(state.approvalEdits[tool.callId] ?? {}) };
     const detail = Object.keys(payload).length ? JSON.stringify(payload) : tool.name;
@@ -855,7 +863,7 @@ async function dashboardOf(
         avatar: template.avatar,
         accent: template.accent,
         unread: item.unread,
-        lastText: item.lastText,
+        lastText: employeePreview(item.lastText ?? ""),
         lastAt: item.lastAt,
         installedAt: item.installedAt,
         price: template.price,

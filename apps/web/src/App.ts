@@ -7,7 +7,12 @@ import type {
   Routine,
   Watch,
 } from "@butler/domain";
-import { priceLabel } from "@butler/domain";
+import {
+  employeePreview,
+  priceLabel,
+  scrubInternalIds,
+  visiblePayloadFields,
+} from "@butler/domain";
 import { Command, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
@@ -15,7 +20,6 @@ import {
   dayLabel,
   FIELD_LABELS,
   isDevMode,
-  payloadFields,
   rememberMerchant,
   rememberedMerchant,
   rich,
@@ -54,6 +58,7 @@ const Model = Schema.Struct({
   profileOpen: Schema.Boolean,
   lastInsightFinger: Schema.String,
   lastInsightAt: Schema.Number,
+  resumeAcked: Schema.Boolean,
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -170,6 +175,75 @@ function parseEdits(json: string): Record<string, Record<string, string>> {
   } catch {
     return {};
   }
+}
+
+const CRASH_NOTICE = "已模拟崩溃，正在等待恢复…";
+const RESUME_NOTICE = "已恢复。刚才的对话、巡检和还没批的卡片都还在。";
+
+let liveDraft = "";
+
+function hookComposer(): void {
+  if (typeof document === "undefined") return;
+  const w = window as Window & { __butlerComposerHooked?: boolean };
+  if (w.__butlerComposerHooked) return;
+  w.__butlerComposerHooked = true;
+  const capture = (event: Event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLTextAreaElement) || !el.classList.contains("composer-input")) return;
+    liveDraft = el.value;
+  };
+  document.addEventListener("input", capture, true);
+  document.addEventListener("keyup", capture, true);
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      const el = event.target;
+      if (!(el instanceof HTMLTextAreaElement) || !el.classList.contains("composer-input")) return;
+      liveDraft = el.value;
+    },
+    true,
+  );
+}
+
+function readComposerText(fallback: string): string {
+  hookComposer();
+  if (liveDraft) return liveDraft;
+  if (typeof document === "undefined") return fallback;
+  const el = document.querySelector("textarea.composer-input");
+  if (el instanceof HTMLTextAreaElement) return el.value;
+  return fallback;
+}
+
+function writeComposerText(text: string): void {
+  liveDraft = text;
+  if (typeof document === "undefined") return;
+  const el = document.querySelector("textarea.composer-input");
+  if (el instanceof HTMLTextAreaElement && el.value !== text) el.value = text;
+}
+
+function composerFocused(): boolean {
+  if (typeof document === "undefined") return false;
+  const el = document.activeElement;
+  return el instanceof HTMLTextAreaElement && el.classList.contains("composer-input");
+}
+
+function readApprovalEdits(callId: string): Record<string, string> {
+  if (typeof document === "undefined") return {};
+  const out: Record<string, string> = {};
+  const nodes = document.querySelectorAll("[data-approval-call]");
+  for (const node of nodes) {
+    if (!(node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) continue;
+    if (node.getAttribute("data-approval-call") !== callId) continue;
+    const key = node.getAttribute("data-approval-key");
+    if (key) out[key] = node.value;
+  }
+  return out;
+}
+
+function editingUi(): boolean {
+  if (typeof document === "undefined") return false;
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 }
 
 const Send = Command.make(
@@ -397,6 +471,7 @@ export const App = Html.component({
       profileOpen: false,
       lastInsightFinger: "",
       lastInsightAt: 0,
+      resumeAcked: false,
     };
   },
   update: {
@@ -409,6 +484,7 @@ export const App = Html.component({
         sidebarOpen: false,
         error: "",
         notice: "",
+        resumeAcked: false,
         dutyJson: "",
         dash: "",
         openArtifactId: "",
@@ -420,7 +496,10 @@ export const App = Html.component({
     },
     PressedSwitch: ($) => $.evolve({ switcher: true, settingsOpen: false }),
     ClosedSwitcher: ($) => $.evolve({ switcher: false }),
-    Typed: ($, { text }) => $.evolve({ draft: text }),
+    Typed: ($, { text }) => {
+      liveDraft = text;
+      return $.evolve({ draft: text });
+    },
     TypedQuery: ($, { text }) => $.evolve({ query: text }),
     TypedMemory: ($, { text }) => $.evolve({ memoryDraft: text }),
     TypedMemoryEdit: ($, { text }) => $.evolve({ editingMemoryText: text }),
@@ -430,16 +509,28 @@ export const App = Html.component({
       edits[callId] = { ...(edits[callId] ?? {}), [key]: value };
       return $.evolve({ edits: JSON.stringify(edits) });
     },
-    FilledDraft: ($, { text }) => $.evolve({ draft: text }),
-    PressedSend: ($) =>
-      $.model.draft.trim() === ""
-        ? $.set($.model)
-        : $.run(Send.make({ id: $.model.merchantId, text: $.model.draft.trim() })),
+    FilledDraft: ($, { text }) => {
+      writeComposerText(text);
+      return $.evolve({ draft: text });
+    },
+    PressedSend: ($) => {
+      hookComposer();
+      const text = (
+        readComposerText(liveDraft || $.model.draft) ||
+        liveDraft ||
+        $.model.draft
+      ).trim();
+      if (text === "") return $.set($.model);
+      return $.run(Send.make({ id: $.model.merchantId, text }));
+    },
     PressedNewThread: ($) => $.run(NewThread.make({ id: $.model.merchantId })),
     PressedOpenThread: ($, { id }) =>
       $.run(OpenThread.make({ id: $.model.merchantId, threadId: id })),
     PressedDecide: ($, { taskId, callId, allow }) => {
-      const local = parseEdits($.model.edits)[callId] ?? {};
+      const local = {
+        ...(parseEdits($.model.edits)[callId] ?? {}),
+        ...readApprovalEdits(callId),
+      };
       return $.run(
         Decide.make({
           id: $.model.merchantId,
@@ -500,7 +591,8 @@ export const App = Html.component({
     PressedTick: ($, { minutes }) => $.run(Tick.make({ id: $.model.merchantId, minutes })),
     PressedInject: ($, { event }) => $.run(Inject.make({ id: $.model.merchantId, event })),
     PressedCrash: ($) => $.run(Crash.make({})),
-    PressedAck: ($) => $.run(Ack.make({ id: $.model.merchantId })),
+    PressedAck: ($) =>
+      $.evolve({ resumeAcked: true, notice: "" }).run(Ack.make({ id: $.model.merchantId })),
     PressedOpenMarket: ($) =>
       $.evolve({ marketOpen: true, marketDetailId: "", sidebarOpen: false }),
     PressedCloseMarket: ($) =>
@@ -587,10 +679,16 @@ export const App = Html.component({
         Boolean(finger) &&
         finger !== $.model.lastInsightFinger &&
         Date.now() - $.model.lastInsightAt > 8000;
+      const notice =
+        next?.resumed &&
+        ($.model.notice === CRASH_NOTICE || $.model.notice === "已模拟崩溃，正在等待恢复…")
+          ? ""
+          : $.model.notice;
       const evolved = $.evolve({
         dash: json,
         error: "",
         awaiting,
+        notice,
         lastInsightFinger: shouldRefresh ? finger : $.model.lastInsightFinger,
         lastInsightAt: shouldRefresh ? Date.now() : $.model.lastInsightAt,
       });
@@ -604,10 +702,14 @@ export const App = Html.component({
     Noted: ($, { message }) =>
       $.evolve({
         notice: message,
+        resumeAcked: message === CRASH_NOTICE ? false : $.model.resumeAcked,
         memoryDraft: message === "记下了" ? "" : $.model.memoryDraft,
         editingMemoryId: message === "记忆已改" ? "" : $.model.editingMemoryId,
       }),
-    Sent: ($) => $.evolve({ draft: "", notice: "", awaiting: true }),
+    Sent: ($) => {
+      writeComposerText("");
+      return $.evolve({ draft: "", notice: "", awaiting: true });
+    },
     ThreadMade: ($) => $.evolve({ draft: "", notice: "", sidebarOpen: false }),
   },
   subscriptions: ($) =>
@@ -622,10 +724,40 @@ export const App = Html.component({
                     let poll: number | undefined;
                     let lastBeat = 0;
                     let timer: number | undefined;
+                    let lastJson = "";
+                    let pending: string | null = null;
+                    let held = false;
+                    const busy = () => held || editingUi();
                     const offer = (json: string) => {
                       lastBeat = Date.now();
+                      if (json === lastJson) return;
+                      if (busy()) {
+                        pending = json;
+                        return;
+                      }
+                      lastJson = json;
+                      pending = null;
                       void Effect.runFork(Queue.offer(queue, Message.GotDash({ json })));
                     };
+                    const flush = () => {
+                      if (pending && !busy()) {
+                        const json = pending;
+                        pending = null;
+                        offer(json);
+                      }
+                    };
+                    const onDown = () => {
+                      held = true;
+                    };
+                    const onUp = () => {
+                      held = false;
+                      flush();
+                    };
+                    document.addEventListener("pointerdown", onDown, true);
+                    document.addEventListener("pointerup", onUp, true);
+                    document.addEventListener("pointercancel", onUp, true);
+                    document.addEventListener("focusout", flush, true);
+                    const flushTimer = window.setInterval(flush, 250);
                     const connect = () => {
                       source?.close();
                       source = new EventSource(`/api/merchants/${merchantId}/events`);
@@ -652,6 +784,11 @@ export const App = Html.component({
                         source?.close();
                         if (poll) window.clearInterval(poll);
                         if (timer) window.clearTimeout(timer);
+                        window.clearInterval(flushTimer);
+                        document.removeEventListener("pointerdown", onDown, true);
+                        document.removeEventListener("pointerup", onUp, true);
+                        document.removeEventListener("pointercancel", onUp, true);
+                        document.removeEventListener("focusout", flush, true);
                       },
                     };
                   }),
@@ -747,38 +884,28 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
           ),
           h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
         ),
-        dash?.resumed
-          ? h.div
-              .class("banner ok")
-              .children(
-                h.span("已恢复。刚才的对话、巡检和还没批的卡片都还在。"),
-                h.button.class("text-btn").on("click", Message.PressedAck()).children("知道了"),
-              )
-          : h.span(),
-        model.error ? h.div.class("banner err").children(model.error) : h.span(),
-        model.notice ? h.div.class("banner info").children(model.notice) : h.span(),
+        statusBanner(h, model, dash),
         chatColumn(h, model, dash, shop, overlaying),
         overlaying
           ? h.span()
           : h.div.class("composer-dock").children(
               h.div.class("composer").children(
                 h.textarea
+                  .class("composer-input")
                   .attr(
                     "placeholder",
                     `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
                   )
                   .attr("rows", "1")
-                  .value(model.draft)
+                  .value(
+                    composerFocused() ? liveDraft || readComposerText(model.draft) : model.draft,
+                  )
                   .on("input", ({ value }) => Message.Typed({ text: value }))
-                  .on(
-                    "keydown",
-                    (event) => {
-                      if (event.key === "Enter" && !event.shift && !event.composing)
-                        return Message.PressedSend();
-                      return undefined;
-                    },
-                    { preventDefault: true },
-                  ),
+                  .on("keydown", (event) => {
+                    if (event.key === "Enter" && !event.shift && !event.composing)
+                      return Message.PressedSend();
+                    return undefined;
+                  }),
                 h.button.class("send").on("click", Message.PressedSend()).children("↑"),
               ),
             ),
@@ -902,9 +1029,7 @@ function chatColumn(
   const approvals = (dash?.approvals ?? []).filter(
     (card) =>
       card.taskId &&
-      (!card.threadId ||
-        card.threadId === threadId ||
-        card.threadId === dash?.activeEmployeeId),
+      (!card.threadId || card.threadId === threadId || card.threadId === dash?.activeEmployeeId),
   );
   if (lines.length === 0 && !dash?.partial && approvals.length === 0 && !model.awaiting) {
     return h.div
@@ -1010,8 +1135,8 @@ function renderLine(h: Html.H, line: ChatLine, dash: Dashboard | null) {
             h.strong(line.toolLabel ?? label ?? "工具"),
             detail
               ? looksLikeJson(detail)
-                ? h.pre.children(pretty(detail))
-                : h.div.children(...rich(h, detail))
+                ? h.pre.children(pretty(scrubToolDetail(detail)))
+                : h.div.children(...rich(h, scrubInternalIds(detail) || detail))
               : h.span(),
           ),
       );
@@ -1073,9 +1198,25 @@ function pretty(text: string): string {
   }
 }
 
+function scrubToolDetail(text: string): string {
+  try {
+    const value = JSON.parse(text) as unknown;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return text;
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === "reviewId" || key === "skuId" || key === "merchantId") continue;
+      if (typeof item === "string" && scrubInternalIds(item) === "" && item.trim() !== "") continue;
+      out[key] = item;
+    }
+    return JSON.stringify(out);
+  } catch {
+    return scrubInternalIds(text) || text;
+  }
+}
+
 function approvalCard(h: Html.H, model: typeof Model.Type, card: Dashboard["approvals"][number]) {
   const local = parseEdits(model.edits)[card.callId] ?? {};
-  const fields = payloadFields({ ...(card.payload ?? {}), ...local });
+  const fields = visiblePayloadFields({ ...(card.payload ?? {}), ...local });
   return h.div.class("row tool").children(
     h.div.class("approval-card").children(
       h.div.class("kicker").children("需要你批准"),
@@ -1085,12 +1226,16 @@ function approvalCard(h: Html.H, model: typeof Model.Type, card: Dashboard["appr
           h.label(FIELD_LABELS[field.key] ?? field.key),
           field.value.length > 40
             ? h.textarea
+                .attr("data-approval-call", card.callId)
+                .attr("data-approval-key", field.key)
                 .value(local[field.key] ?? field.value)
                 .on("input", ({ value }) =>
                   Message.TypedEdit({ callId: card.callId, key: field.key, value }),
                 )
             : h.input
                 .attr("type", "text")
+                .attr("data-approval-call", card.callId)
+                .attr("data-approval-key", field.key)
                 .value(local[field.key] ?? field.value)
                 .on("input", ({ value }) =>
                   Message.TypedEdit({ callId: card.callId, key: field.key, value }),
@@ -1383,6 +1528,20 @@ function patchThreshold(
   return { ...duties, thresholds: { ...duties.thresholds, [key]: Number(value) || 0 } };
 }
 
+function statusBanner(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
+  if (model.error) return h.div.class("banner err").children(model.error);
+  if (dash?.resumed && !model.resumeAcked) {
+    return h.div
+      .class("banner ok")
+      .children(
+        h.span(RESUME_NOTICE),
+        h.button.class("text-btn").on("click", Message.PressedAck()).children("知道了"),
+      );
+  }
+  if (model.notice) return h.div.class("banner info").children(model.notice);
+  return h.span();
+}
+
 function devPanel(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   const events = [
     ["bad_review", "写入差评"],
@@ -1440,7 +1599,9 @@ function employeeRow(h: Html.H, item: EmployeeCard, active: boolean) {
     .on("click", Message.PressedOpenEmployee({ id: item.id }))
     .children(
       h.span.class("emp-avatar").attr("style", `background:${item.accent}`).children(item.avatar),
-      h.span.class("emp-copy").children(h.b(item.name), h.small(item.lastText || item.tagline)),
+      h.span
+        .class("emp-copy")
+        .children(h.b(item.name), h.small(employeePreview(item.lastText) || item.tagline)),
       item.unread > 0
         ? h.span.class("badge").children(String(item.unread > 9 ? "9+" : item.unread))
         : h.span(),

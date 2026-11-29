@@ -11,3 +11,4 @@ export * from "./world.ts";
 export * from "./feed.ts";
 export * from "./artifacts.ts";
 export * from "./employees.ts";
+export * from "./preview.ts";

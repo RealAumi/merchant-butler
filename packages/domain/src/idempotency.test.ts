@@ -60,4 +60,18 @@ describe("idempotency", () => {
       "已发出 回客 15 元券 × 40",
     ]);
   });
+
+  it("puts the edited amount into the coupon receipt", () => {
+    const coupon = applySideEffect(
+      emptySideEffectLog(),
+      {
+        key: idempotencyKey("wang-noodle", "task-4", "call-20"),
+        merchantId: "wang-noodle",
+        action: "issue_coupon",
+        payload: { name: "回客券", amount: 20, stock: 40 },
+      },
+      1_000,
+    );
+    expect(coupon.receipt.summary).toBe("已发出 20 元回客券 40 张");
+  });
 });
