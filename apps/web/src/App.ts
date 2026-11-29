@@ -704,7 +704,7 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   const shop = shopOf(model.merchantId);
   const overlays = [];
   if (model.sidebarOpen) {
-    overlays.push(h.div.class("scrim").on("click", Message.PressedToggleSidebar()));
+    overlays.push(h.div.class("scrim side").on("click", Message.PressedToggleSidebar()));
   }
   if (model.settingsOpen) overlays.push(settings(h, model, dash));
   if (model.dev) overlays.push(devPanel(h, dash));

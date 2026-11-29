@@ -663,6 +663,9 @@ a {
   background: rgba(20, 20, 30, 0.28);
   z-index: 30;
 }
+.scrim.side {
+  z-index: 24;
+}
 .sheet {
   position: fixed;
   top: 0;
