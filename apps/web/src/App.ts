@@ -22,6 +22,11 @@ const Message = UiSchema.TaggedEnum({
   ChoseTab: { tab: Tab },
   Typed: { text: Schema.String },
   TypedMemory: { text: Schema.String },
+  PressedSend: {},
+  PressedRemember: {},
+  PressedSimulate: { scenario: Schema.String },
+  PressedDecide: { taskId: Schema.String, callId: Schema.String, allow: Schema.Boolean },
+  PressedCrash: {},
   GotDash: { json: Schema.String },
   Failed: { message: Schema.String },
   Noted: { message: Schema.String },
@@ -120,13 +125,18 @@ export const App = Html.component({
     ChoseTab: ($, { tab }) => $.evolve({ tab }),
     Typed: ($, { text }) => $.evolve({ draft: text }),
     TypedMemory: ($, { text }) => $.evolve({ memoryDraft: text }),
+    PressedSend: ($) => $.model.draft.trim() === "" ? $.set($.model) : $.run(Send.make({ id: $.model.merchantId, text: $.model.draft })),
+    PressedRemember: ($) => $.model.memoryDraft.trim() === "" ? $.set($.model) : $.run(Remember.make({ id: $.model.merchantId, text: $.model.memoryDraft })),
+    PressedSimulate: ($, { scenario }) => $.run(Simulate.make({ scenario })),
+    PressedDecide: ($, { taskId, callId, allow }) => $.run(Decide.make({ id: $.model.merchantId, taskId, callId, allow })),
+    PressedCrash: ($) => $.run(Crash.make({})),
     GotDash: ($, { json }) => $.evolve({ dash: json, error: "" }),
     Failed: ($, { message }) => $.evolve({ error: message }),
     Noted: ($, { message }) => $.evolve({ notice: message, memoryDraft: "" }),
     Sent: ($) => $.evolve({ draft: "", notice: "" }),
   },
-  subscriptions: ({ merchantId }) => [
-    Subscription.make("live", [merchantId], () =>
+  subscriptions: ($) => [
+    Subscription.make("live", $.model.merchantId, (merchantId) =>
       Stream.tick("800 millis").pipe(
         Stream.mapEffect(() =>
           Effect.tryPromise(async () => {
@@ -158,7 +168,7 @@ export const App = Html.component({
             h.strong(dash ? `${dash.name} · ${dash.shop}` : "正在读取店档"),
             h.div.class("badge").children(dash ? `演示时钟 ${dash.clockLabel} · 现在最响：${dash.loudest}` : ""),
           ),
-          Button(h, { onPress: Crash.make({}) }).class("ghost").children("模拟崩溃"),
+          Button(h, { onPress: Message.PressedCrash() }).class("ghost").children("模拟崩溃"),
         ),
         model.error ? h.p.class("error").children(model.error) : h.span(),
         model.notice ? h.p.class("ok").children(model.notice) : h.span(),
@@ -197,12 +207,12 @@ function chatPanel(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) 
     ...(dash?.messages.map((message) => h.div.class(`bubble ${message.role}`).children(message.text)) ?? [h.p.class("muted").children("管家还没说话")]),
     dash?.partial ? h.p.class("partial").children(dash.partial) : h.span(),
     h.div.class("composer").children(
-      h.textarea.attr("placeholder", `跟${dash?.boss ?? "老板"}说`).attr("value", model.draft).on("input", (event) =>
-        Message.Typed({ text: event.currentTarget.value }),
+      h.textarea.attr("placeholder", `跟${dash?.boss ?? "老板"}说`).value(model.draft).on("input", ({ value }) =>
+        Message.Typed({ text: value }),
       ),
       Button(h, {
         props: { disabled: model.draft.trim().length === 0 },
-        onPress: Send.make({ id: model.merchantId, text: model.draft }),
+        onPress: Message.PressedSend(),
       }).class("send").children("发送"),
     ),
   );
@@ -231,12 +241,12 @@ function memoryPanel(h: Html.H, model: typeof Model.Type, dash: Dashboard | null
   return h.div.class("card list").children(
     ...(dash?.memory.map((fact) => h.p.children(fact.text)) ?? []),
     h.div.class("composer").children(
-      h.input.attr("type", "text").attr("placeholder", "补一句老板的习惯").attr("value", model.memoryDraft).on("input", (event) =>
-        Message.TypedMemory({ text: event.currentTarget.value }),
+      h.input.attr("type", "text").attr("placeholder", "补一句老板的习惯").value(model.memoryDraft).on("input", ({ value }) =>
+        Message.TypedMemory({ text: value }),
       ),
       Button(h, {
         props: { disabled: model.memoryDraft.trim().length === 0 },
-        onPress: Remember.make({ id: model.merchantId, text: model.memoryDraft }),
+        onPress: Message.PressedRemember(),
       }).children("记住"),
     ),
   );
@@ -258,7 +268,7 @@ function simPanel(h: Html.H) {
   ] as const;
   return h.div.class("card list").children(
     h.p("同一件事灌进三家店。职责、高峰和打断预算不一样，所以有的店会沉默，有的收进日报，有的要你批。"),
-    ...scenes.map(([id, label]) => Button(h, { onPress: Simulate.make({ scenario: id }) }).children(label)),
+    ...scenes.map(([id, label]) => Button(h, { onPress: Message.PressedSimulate({ scenario: id }) }).children(label)),
   );
 }
 
@@ -271,8 +281,8 @@ function approvals(h: Html.H, merchantId: string, dash: Dashboard | null) {
         h.strong(card.title),
         h.p.class("muted").children(card.detail),
         h.div.class("row").children(
-          Button(h, { onPress: Decide.make({ id: merchantId, taskId: card.taskId, callId: card.callId, allow: true }) }).children("批准"),
-          Button(h, { onPress: Decide.make({ id: merchantId, taskId: card.taskId, callId: card.callId, allow: false }) }).children("拒绝"),
+          Button(h, { onPress: Message.PressedDecide({ taskId: card.taskId, callId: card.callId, allow: true }) }).children("批准"),
+          Button(h, { onPress: Message.PressedDecide({ taskId: card.taskId, callId: card.callId, allow: false }) }).children("拒绝"),
         ),
       ),
     ),
