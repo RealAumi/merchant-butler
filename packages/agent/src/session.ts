@@ -30,6 +30,10 @@ import {
   scrubInternalIds,
   tickWorld,
   visiblePayloadFields,
+  isWatchdogUserTurn,
+  userTurnSeen,
+  chatTurnIsAnswered,
+  shouldWriteChatFallback,
   type Dashboard,
   type DevEvent,
   type DutyFile,
@@ -426,10 +430,9 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     };
   }
 
-  const CHAT_FALLBACK_MS = Math.max(
-    3_000,
-    Number(process.env.BUTLER_CHAT_FALLBACK_MS ?? 15_000) || 15_000,
-  );
+  const rawFallback = Number(process.env.BUTLER_CHAT_FALLBACK_MS);
+  const CHAT_FALLBACK_MS =
+    Number.isFinite(rawFallback) && rawFallback > 0 ? Math.max(200, rawFallback) : 15_000;
 
   function scheduleChatFallback(text: string, requestId: string, conversationId: number): void {
     const work = (async () => {
@@ -453,22 +456,22 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         ? root
         : ((await harness.conversation(convId(conversationId) as never, ctx)) ?? root);
     const view = await conv.context(ctx);
-    let seenUser = false;
-    let answered = false;
-    for (const message of view.messages) {
-      const body = textOf(message.content).trim();
-      if (message.role === "user" && body === text) {
-        seenUser = true;
-        answered = false;
-        continue;
-      }
-      if (!seenUser) continue;
-      const role = String((message as { role?: string }).role);
-      if (role === "tool" || role === "toolResult") {
-        if (textOf(message.content).includes(PARKED_TOOL_TEXT)) continue;
-        answered = true;
-      }
-      if (message.role === "assistant" && body && !body.includes(PARKED_TOOL_TEXT)) answered = true;
+    const seenUserTurn = userTurnSeen(view.messages, text);
+    const answered = chatTurnIsAnswered(view.messages, text);
+    const live = await harness.snapshot(LiveDoc, convId(conversationId) as never, ctx);
+    const generating = Boolean(live?.generation);
+    const waitingApproval = (live?.tools ?? []).some(
+      (tool) => tool.status === "sleeping" || tool.status === "running",
+    );
+    if (
+      !shouldWriteChatFallback({
+        seenUserTurn,
+        answered,
+        waitingApproval,
+        generating,
+      })
+    ) {
+      return;
     }
     await harness.commit(async (tx) => {
       const shopDoc = await tx.doc(MerchantDoc);
@@ -481,10 +484,6 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       );
       if (emp.reports.some((item) => item.id === `fallback-${requestId}`)) return;
       const kinds = requestedWidgets(text);
-      const alreadyOnBoard = kinds.every((kind) =>
-        emp.artifacts.some((artifact) => artifact.widgets.some((widget) => widget.kind === kind)),
-      );
-      if (answered && (kinds.length === 0 || alreadyOnBoard)) return;
       const artifacts = ensureDailyWidgets(
         emp.artifacts,
         kinds,
@@ -493,11 +492,12 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       );
       const titles = kinds.map((kind) => catalogEntry(kind).title);
       const reply = fallbackChatReply(text, titles);
+      const at = demoTime(Date.now(), shop.clockAnchors, shop.clock);
       writeState(empDoc, {
         ...emp,
         artifacts,
         reports: [
-          { id: `fallback-${requestId}`, title: "补位", text: reply, at: emp.clock },
+          { id: `fallback-${requestId}`, title: "补位", text: reply, at },
           ...emp.reports,
         ].slice(0, 30),
       });
@@ -551,7 +551,9 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       const submission = await (
         await conversationOf(ref.conversationId)
       ).submit({ type: "input", content: text, requestId }, context);
-      scheduleChatFallback(text, requestId, ref.conversationId);
+      if (isWatchdogUserTurn(text, requestId)) {
+        scheduleChatFallback(text, requestId, ref.conversationId);
+      }
       return { submissionId: submission.id };
     },
     async decide(taskId, callId, allow, payload) {

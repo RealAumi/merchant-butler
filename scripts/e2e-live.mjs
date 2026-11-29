@@ -281,6 +281,15 @@ try {
       await page.keyboard.type("20", { delay: 10 });
     }
     const approveMs = now() - approveAt;
+    // The 15s chat watchdog must not fire while a gated tool is waiting for approval.
+    await page.waitForTimeout(16_000);
+    if (await threadHas(page, /没有及时完成/)) {
+      results.push(
+        fail("no-spurious-fallback", "watchdog fired while the approval card was still waiting"),
+      );
+    } else {
+      results.push(pass("no-spurious-fallback", { waitedMs: 16_000, appearMs: approveMs }));
+    }
     const card = page.locator(".approval-card").first();
     await card.getByRole("button", { name: "批准并执行" }).click({ force: true });
     const issuedMs = await waitThread(

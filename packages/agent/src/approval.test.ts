@@ -84,4 +84,45 @@ describe("approval resume", () => {
     expect(after.stats.applied).toBe(1);
     await second.close();
   });
+
+  it("does not write a watchdog fallback on an idle shop or while an approval waits", async () => {
+    const previous = process.env.BUTLER_CHAT_FALLBACK_MS;
+    process.env.BUTLER_CHAT_FALLBACK_MS = "400";
+    const folder = await mkdtemp(join(tmpdir(), "butler-fallback-"));
+    const file = join(folder, "shop.sqlite");
+    const userTurn = ["帮我回复这条差评", prompt].join("\n");
+    try {
+      const shop = await openMerchant({
+        merchantId: "wang-noodle",
+        storage: await openNodeSqliteStorage(file),
+        runtime: "node",
+        mode: "faux",
+      });
+      await shop.dashboard();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const idle = await shop.dashboard();
+      const idleText = idle.messages.map((message) => message.text).join("\n");
+      expect(idleText.includes("没有及时完成")).toBe(false);
+      expect(idle.messages.some((message) => message.id.startsWith("fallback-"))).toBe(false);
+
+      await shop.chat(userTurn, `ui-${Date.now()}`);
+      await waitFor(async () => {
+        const dash = await shop.dashboard();
+        return dash.approvals.find((item) => item.action === "reply_review" && item.taskId);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const waiting = await shop.dashboard();
+      const waitingText = waiting.messages.map((message) => message.text).join("\n");
+      expect(waitingText.includes("没有及时完成")).toBe(false);
+      expect(waiting.messages.some((message) => message.id.startsWith("fallback-"))).toBe(false);
+      expect(waiting.approvals.some((item) => item.action === "reply_review")).toBe(true);
+      const preview = waiting.employees.find((row) => row.id === "manager");
+      if (preview?.lastText) expect(String(preview.lastText).includes("没有及时完成")).toBe(false);
+      await shop.close();
+    } finally {
+      if (previous === undefined) delete process.env.BUTLER_CHAT_FALLBACK_MS;
+      else process.env.BUTLER_CHAT_FALLBACK_MS = previous;
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
 });
