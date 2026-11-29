@@ -183,29 +183,17 @@ try {
 
   const replyMs = await waitThread(
     page,
-    async () => {
-      const text = await page
-        .locator(".thread-view")
-        .innerText()
-        .catch(() => "");
-      return (
-        /记下|好的|王哥|称呼/.test(text) && (text.match(new RegExp(phrase, "g")) || []).length >= 1
-      );
-    },
+    async () =>
+      page.evaluate(() => {
+        const root = document.querySelector(".thread-view");
+        if (!root) return false;
+        const rows = [...root.querySelectorAll(".row.butler, .tool-card")];
+        return rows.some((row) => /记下|好的|称呼|记下了/.test(row.innerText));
+      }),
     90_000,
     "assistant reply",
   );
-  const hasToolOrReply = await page.evaluate(() => {
-    const root = document.querySelector(".thread-view");
-    if (!root) return false;
-    const text = root.innerText;
-    return /记下|好的|王哥|称呼/.test(text);
-  });
-  results.push(
-    hasToolOrReply
-      ? pass("assistant-reply-live", { ms: replyMs })
-      : fail("assistant-reply-live", "no reply or tool card without reload"),
-  );
+  results.push(pass("assistant-reply-live", { ms: replyMs }));
 
   // Approval card appears live, approve live
   await sendTyped(page, "帮我发一张回客券", 10);
