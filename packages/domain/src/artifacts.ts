@@ -59,7 +59,12 @@ export interface CatalogEntry {
 }
 
 export const WIDGET_CATALOG: readonly CatalogEntry[] = [
-  { kind: "kpi_revenue", title: "营业额", bind: "kpis.revenue", hint: "今日营业额对比平时" },
+  {
+    kind: "kpi_revenue",
+    title: "营业额",
+    bind: "kpis.revenue",
+    hint: "今日到现在，对比平时同时段",
+  },
   { kind: "kpi_orders", title: "订单数", bind: "kpis.orders", hint: "今日订单量" },
   { kind: "kpi_prep", title: "平均出餐", bind: "kpis.prep", hint: "今日平均出餐时长" },
   { kind: "kpi_rating", title: "评分", bind: "kpis.rating", hint: "近次评价均分" },
@@ -326,10 +331,62 @@ function toneFromDelta(delta: number, invert = false): LiveKpi["tone"] {
   return "neutral";
 }
 
+function minutesOf(hhmm: string): number {
+  const [hour, minute] = hhmm.split(":").map(Number);
+  return (hour ?? 0) * 60 + (minute ?? 0);
+}
+
+function inWindows(mins: number, windows: DutyFile["businessHours"]): boolean {
+  const clock = ((mins % (24 * 60)) + 24 * 60) % (24 * 60);
+  return windows.some((window) => {
+    const start = minutesOf(window.start);
+    const end = minutesOf(window.end);
+    if (end <= start) return clock >= start || clock < end;
+    return clock >= start && clock < end;
+  });
+}
+
+/** Share of a typical day's business, from open through the current clock. */
+export function periodShare(clock: number, duties: DutyFile): number {
+  const now = shanghaiClock(clock).minutesOfDay;
+  let total = 0;
+  let soFar = 0;
+  for (let mins = 0; mins < 24 * 60; mins += 15) {
+    if (!inWindows(mins, duties.businessHours)) continue;
+    const weight = inWindows(mins, duties.peakHours) ? 3 : 1;
+    total += weight;
+    if (mins < now) soFar += weight;
+  }
+  if (total === 0) return 1;
+  return Math.min(1, soFar / total);
+}
+
 function percentLabel(delta: number): string {
   const rounded = Math.round(delta);
   if (rounded === 0) return "持平";
   return `${rounded > 0 ? "+" : ""}${rounded}%`;
+}
+
+function periodDeltaLabel(delta: number, share: number): string {
+  if (share <= 0) return "尚未到营业时间";
+  const shown = percentLabel(delta);
+  return shown === "持平" ? "比平时同时段持平" : `比平时同时段 ${shown}`;
+}
+
+function hourHasStarted(hour: number, clock: number, duties: DutyFile): boolean {
+  const now = shanghaiClock(clock).minutesOfDay;
+  const start = hour * 60;
+  if (
+    start <= now &&
+    (inWindows(start, duties.businessHours) || inWindows(start + 30, duties.businessHours))
+  )
+    return true;
+  // Overnight session: hours after open last evening, current time after midnight.
+  const wraps = duties.businessHours.some(
+    (window) => minutesOf(window.end) <= minutesOf(window.start),
+  );
+  if (!wraps || now >= 12 * 60) return false;
+  return inWindows(start + 30, duties.businessHours);
 }
 
 export function buildLiveBoard(
@@ -353,9 +410,11 @@ export function buildLiveBoard(
       amount: todayOrders.reduce((sum, order) => sum + order.total, 0),
       baseline: 4000,
     } as const);
-  const baseline = todayRevenue.baseline || 4000;
-  const amount = todayRevenue.amount;
-  const revenueDelta = baseline > 0 ? ((amount - baseline) / baseline) * 100 : 0;
+  const dailyBaseline = todayRevenue.baseline || 4000;
+  const share = periodShare(clock, duties);
+  const baseline = Math.max(1, Math.round(dailyBaseline * share));
+  const amount = todayOrders.reduce((sum, order) => sum + order.total, 0) || todayRevenue.amount;
+  const revenueDelta = baseline > 0 && share > 0 ? ((amount - baseline) / baseline) * 100 : 0;
   const prepTimes = todayOrders.map((order) => order.prepMinutes);
   const avgPrep = prepTimes.length
     ? Math.round((prepTimes.reduce((sum, value) => sum + value, 0) / prepTimes.length) * 10) / 10
@@ -371,23 +430,24 @@ export function buildLiveBoard(
     : 0;
   const ratingDelta = rating ? ((rating - 4.5) / 4.5) * 100 : 0;
 
-  const hourNow = shanghaiClock(clock).hour;
-  const openHour = 10;
-  const lastOrderHour = todayOrders.reduce(
-    (max, order) => Math.max(max, shanghaiClock(order.at).hour),
-    openHour,
-  );
-  const endHour = Math.max(openHour, Math.min(23, Math.max(hourNow, lastOrderHour)));
-  const hourly: HourlyBucket[] = [];
-  for (let hour = openHour; hour <= endHour; hour += 1) {
+  const built: HourlyBucket[] = [];
+  for (let hour = 0; hour < 24; hour += 1) {
+    if (
+      !inWindows(hour * 60, duties.businessHours) &&
+      !inWindows(hour * 60 + 30, duties.businessHours)
+    )
+      continue;
+    if (!hourHasStarted(hour, clock, duties)) continue;
     const bucket = todayOrders.filter((order) => shanghaiClock(order.at).hour === hour);
-    hourly.push({
+    built.push({
       hour,
       label: `${String(hour).padStart(2, "0")}:00`,
       revenue: bucket.reduce((sum, order) => sum + order.total, 0),
       orders: bucket.length,
     });
   }
+  const firstActive = built.findIndex((row) => row.orders > 0 || row.revenue > 0);
+  const hourly = firstActive > 0 ? built.slice(firstActive) : built;
 
   const prepTimeouts: PrepTimeoutRow[] = orders
     .filter((order) => {
@@ -537,7 +597,7 @@ export function buildLiveBoard(
         unit: "元",
         label: "营业额",
         delta: revenueDelta,
-        deltaLabel: percentLabel(revenueDelta),
+        deltaLabel: periodDeltaLabel(revenueDelta, share),
         tone: toneFromDelta(revenueDelta),
       },
       orders: {
@@ -575,9 +635,9 @@ export function buildLiveBoard(
 
 export function boardFlags(board: LiveBoard): string[] {
   const flags: string[] = [];
-  if (board.kpis.revenue.tone === "down") flags.push("今日营业额低于平时");
-  else if (board.kpis.revenue.tone === "up") flags.push("今日营业额好于平时");
-  else flags.push("今日营业额和平时差不多");
+  if (board.kpis.revenue.tone === "down") flags.push("同时段营业额低于平时");
+  else if (board.kpis.revenue.tone === "up") flags.push("同时段营业额好于平时");
+  else flags.push("同时段营业额和平时差不多");
   flags.push(board.kpis.prep.tone === "down" ? "出餐节奏偏慢" : "出餐节奏还稳");
   if (board.prepTimeouts.length > 0) flags.push("有出餐超时单");
   if (board.reviews.some((row) => row.rating <= 3 && !row.replied)) flags.push("有未回复的差评");

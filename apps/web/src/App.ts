@@ -40,6 +40,7 @@ const Model = Schema.Struct({
   sidebarOpen: Schema.Boolean,
   switcher: Schema.Boolean,
   dev: Schema.Boolean,
+  devOpen: Schema.Boolean,
   memoryDraft: Schema.String,
   editingMemoryId: Schema.String,
   editingMemoryText: Schema.String,
@@ -80,6 +81,7 @@ const Message = UiSchema.TaggedEnum({
   PressedOpenSettings: { tab: SettingsTab },
   PressedCloseSettings: {},
   PressedToggleSidebar: {},
+  PressedToggleDev: {},
   PressedTick: { minutes: Schema.Number },
   PressedInject: { event: Schema.String },
   PressedCrash: {},
@@ -381,6 +383,7 @@ export const App = Html.component({
       sidebarOpen: false,
       switcher: false,
       dev: isDevMode(),
+      devOpen: false,
       memoryDraft: "",
       editingMemoryId: "",
       editingMemoryText: "",
@@ -493,6 +496,7 @@ export const App = Html.component({
     },
     PressedCloseSettings: ($) => $.evolve({ settingsOpen: false }),
     PressedToggleSidebar: ($) => $.evolve({ sidebarOpen: !$.model.sidebarOpen }),
+    PressedToggleDev: ($) => $.evolve({ devOpen: !$.model.devOpen }),
     PressedTick: ($, { minutes }) => $.run(Tick.make({ id: $.model.merchantId, minutes })),
     PressedInject: ($, { event }) => $.run(Inject.make({ id: $.model.merchantId, event })),
     PressedCrash: ($) => $.run(Crash.make({})),
@@ -707,7 +711,7 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
     overlays.push(h.div.class("scrim side").on("click", Message.PressedToggleSidebar()));
   }
   if (model.settingsOpen) overlays.push(settings(h, model, dash));
-  if (model.dev) overlays.push(devPanel(h, dash));
+  if (model.dev) overlays.push(devPanel(h, model, dash));
   if (model.marketOpen) overlays.push(marketPage(h, model, dash));
   if (model.profileOpen) overlays.push(profilePage(h, model, dash));
   if (model.payTemplateId) overlays.push(paySheet(h, model, dash));
@@ -1375,17 +1379,29 @@ function patchThreshold(
   return { ...duties, thresholds: { ...duties.thresholds, [key]: Number(value) || 0 } };
 }
 
-function devPanel(h: Html.H, dash: Dashboard | null) {
+function devPanel(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   const events = [
     ["bad_review", "写入差评"],
     ["prep_delay", "出餐延误"],
     ["low_stock", "库存告急"],
     ["revenue_drop", "营业额下跌"],
   ] as const;
+  if (!model.devOpen) {
+    return h.button
+      .class("dev-chip")
+      .attr("title", "打开演示控制")
+      .on("click", Message.PressedToggleDev())
+      .children("演示");
+  }
   return h.div
     .class("dev")
     .children(
-      h.h3("演示控制 · ?dev=1"),
+      h.div
+        .class("dev-head")
+        .children(
+          h.h3("演示控制"),
+          h.button.class("text-btn").on("click", Message.PressedToggleDev()).children("收起"),
+        ),
       h.p.children(dash ? `时钟 ${dash.clockLabel}` : "等待店档"),
       h.div
         .class("row-inline")

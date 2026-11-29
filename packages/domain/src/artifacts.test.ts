@@ -3,10 +3,11 @@ import {
   boardFlags,
   buildLiveBoard,
   defaultDailyArtifact,
+  ensureRevenueDay,
   parseArtifactDraft,
   parseWidgetList,
 } from "./artifacts.ts";
-import { enrichWorld, merchantById, seedWorld } from "./index.ts";
+import { enrichWorld, fillMissingHours, merchantById, seedWorld } from "./index.ts";
 
 const merchantId = "wang-noodle" as const;
 
@@ -46,5 +47,39 @@ describe("artifacts", () => {
     expect(board.weekly).toHaveLength(7);
     expect(board.inventory.length).toBeGreaterThan(0);
     expect(boardFlags(board).join("")).not.toMatch(/\d/);
+    expect(board.kpis.revenue.deltaLabel).toMatch(/同时段/);
+  });
+
+  it("compares revenue to the same time of day, not a full-day baseline", () => {
+    const morning = Date.parse("2026-11-29T03:10:00.000Z"); // 11:10 Shanghai
+    const evening = Date.parse("2026-11-29T11:18:00.000Z"); // 19:18 Shanghai
+    const duties = merchantById(merchantId).duties;
+    const am = buildLiveBoard(
+      fillMissingHours(
+        ensureRevenueDay(seedWorld(morning), merchantId, morning),
+        merchantId,
+        morning,
+      ),
+      merchantId,
+      morning,
+      duties,
+      [],
+    );
+    const pm = buildLiveBoard(
+      fillMissingHours(
+        ensureRevenueDay(seedWorld(evening), merchantId, evening),
+        merchantId,
+        evening,
+      ),
+      merchantId,
+      evening,
+      duties,
+      [],
+    );
+    expect(am.kpis.revenue.deltaLabel).toMatch(/比平时同时段/);
+    expect(pm.kpis.revenue.deltaLabel).toMatch(/比平时同时段/);
+    expect(Math.abs(pm.kpis.revenue.delta ?? 0)).toBeLessThan(25);
+    expect(am.hourly[0]?.hour).toBeGreaterThanOrEqual(10);
+    expect(pm.hourly.every((row) => row.hour >= 10 && row.hour <= 19)).toBe(true);
   });
 });

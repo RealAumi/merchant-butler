@@ -1,5 +1,6 @@
 import { shanghaiClock } from "./time.ts";
 import { ensureRevenueDay } from "./artifacts.ts";
+import { fillMissingHours } from "./world.ts";
 import type { DevEvent, MerchantId, Order, OrderChannel, Review, Sku, World } from "./types.ts";
 
 const AUTHORS = ["路过的食客", "回头客", "外卖单", "邻桌的客人", "团购客"] as const;
@@ -30,7 +31,7 @@ function pick<T>(items: readonly T[], seed: string): T {
 }
 
 export function tickWorld(world: World, merchantId: MerchantId, clock: number, steps = 1): World {
-  let next = ensureRevenueDay(world, merchantId, clock);
+  let next = fillMissingHours(ensureRevenueDay(world, merchantId, clock), merchantId, clock);
   for (let step = 0; step < steps; step += 1) {
     const token = `${merchantId}:${clock}:${step}`;
     const roll = hash(token) % 10;

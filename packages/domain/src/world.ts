@@ -1,6 +1,8 @@
 import { MERCHANTS } from "./merchants.ts";
+import { periodShare } from "./artifacts.ts";
 import { shanghaiClock } from "./time.ts";
 import type {
+  DutyFile,
   MerchantId,
   Order,
   OrderChannel,
@@ -8,6 +10,7 @@ import type {
   Review,
   ScenarioId,
   Sku,
+  TimeWindow,
   World,
 } from "./types.ts";
 
@@ -158,6 +161,126 @@ export function enrichWorld(base: World, now: number): World {
     }
   }
   return { ...base, orders, revenue };
+}
+
+function minutesOfWindow(hhmm: string): number {
+  const [hour, minute] = hhmm.split(":").map(Number);
+  return (hour ?? 0) * 60 + (minute ?? 0);
+}
+
+function inDutyWindows(mins: number, windows: readonly TimeWindow[]): boolean {
+  const clock = ((mins % (24 * 60)) + 24 * 60) % (24 * 60);
+  return windows.some((window) => {
+    const start = minutesOfWindow(window.start);
+    const end = minutesOfWindow(window.end);
+    if (end <= start) return clock >= start || clock < end;
+    return clock >= start && clock < end;
+  });
+}
+
+function hoursThroughNow(clock: number, duties: DutyFile): number[] {
+  const now = shanghaiClock(clock).minutesOfDay;
+  const hours: number[] = [];
+  for (let step = 0; step < 18; step += 1) {
+    const mins = now - step * 60;
+    const adj = mins >= 0 ? mins : mins + 24 * 60;
+    const hour = Math.floor(adj / 60) % 24;
+    if (
+      !inDutyWindows(adj, duties.businessHours) &&
+      !inDutyWindows(hour * 60 + 30, duties.businessHours)
+    ) {
+      if (step === 0) continue;
+      break;
+    }
+    if (!hours.includes(hour)) hours.unshift(hour);
+  }
+  return hours;
+}
+
+function atSessionHour(now: number, hour: number, minute: number): number {
+  const target = hour * 60 + minute;
+  const current = shanghaiClock(now).minutesOfDay;
+  let delta = current - target;
+  if (delta < 0) delta += 24 * 60;
+  return now - delta * 60_000;
+}
+
+/** Fill a typical intra-day shape up to the current clock so a new day is comparable to 同时段. */
+export function fillMissingHours(world: World, merchantId: MerchantId, clock: number): World {
+  const merchant = MERCHANTS.find((item) => item.id === merchantId);
+  if (merchant === undefined) return world;
+  const hours = hoursThroughNow(clock, merchant.duties);
+  if (hours.length === 0) return world;
+  const day = shanghaiClock(clock).dayKey;
+  const existing = new Set(
+    world.orders
+      .filter((order) => order.merchantId === merchantId && shanghaiClock(order.at).dayKey === day)
+      .map((order) => shanghaiClock(order.at).hour),
+  );
+  // After midnight in an overnight session, late-evening hours belong to yesterday's dayKey
+  // if atSessionHour points before midnight — include those hours' orders too when checking.
+  const orders: Order[] = [...world.orders];
+  const already = orders
+    .filter((order) => order.merchantId === merchantId && shanghaiClock(order.at).dayKey === day)
+    .reduce((sum, order) => sum + order.total, 0);
+  const dailyBaseline = merchantId === "night-bbq" ? 9000 : 4000;
+  const wobble = 1 + ((hash(`${merchantId}:${day}:pace`) % 17) - 8) / 100;
+  let remaining = Math.max(
+    0,
+    Math.round(dailyBaseline * periodShare(clock, merchant.duties) * wobble) - already,
+  );
+  const emptyHours = hours.filter((hour) => !existing.has(hour));
+  const weightOf = (hour: number) =>
+    inDutyWindows(hour * 60 + 30, merchant.duties.peakHours) ||
+    inDutyWindows(hour * 60, merchant.duties.peakHours)
+      ? 3
+      : 1;
+  const totalWeight = emptyHours.reduce((sum, hour) => sum + weightOf(hour), 0) || 1;
+  emptyHours.forEach((hour, index) => {
+    const slice =
+      index === emptyHours.length - 1
+        ? remaining
+        : Math.round((remaining * weightOf(hour)) / totalWeight);
+    remaining = Math.max(0, remaining - slice);
+    const ticket = merchantId === "night-bbq" ? 88 : 42;
+    const count = Math.max(1, Math.round(slice / ticket));
+    let left = slice;
+    for (let slot = 0; slot < count; slot += 1) {
+      const token = `${merchantId}:fill:${day}:${hour}:${slot}`;
+      const total =
+        slot === count - 1
+          ? Math.max(ticket - 10, left)
+          : Math.min(left, ticket + (hash(token) % 12) - 4);
+      left -= total;
+      const at = atSessionHour(clock, hour, (slot * 11 + 7) % 55);
+      orders.push({
+        id: `${merchantId}-fill-${day}-${hour}-${slot}`,
+        merchantId,
+        dish: dishOf(merchantId, token),
+        prepMinutes: 7 + (hash(`${token}-p`) % 7),
+        promisedMinutes: 15,
+        status: "served",
+        total,
+        at,
+        channel: channelOf(token),
+      });
+    }
+  });
+  const todayAmount = orders
+    .filter((order) => order.merchantId === merchantId && shanghaiClock(order.at).dayKey === day)
+    .reduce((sum, order) => sum + order.total, 0);
+  const hasDay = world.revenue.some(
+    (point) => point.merchantId === merchantId && point.day === day,
+  );
+  const baseline = merchantId === "night-bbq" ? 9000 : 4000;
+  const revenue = hasDay
+    ? world.revenue.map((point) =>
+        point.merchantId === merchantId && point.day === day
+          ? { ...point, amount: todayAmount }
+          : point,
+      )
+    : [...world.revenue, { merchantId, day, amount: todayAmount, baseline }];
+  return { ...world, orders, revenue };
 }
 
 export interface ScenarioResult {

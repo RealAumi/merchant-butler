@@ -770,21 +770,46 @@ a {
 }
 
 /* ——— hidden dev panel ——— */
+.dev-chip,
 .dev {
   position: fixed;
   left: 16px;
   bottom: 16px;
-  z-index: 20;
-  width: min(320px, calc(100% - 32px));
+  z-index: 22;
   background: #1c1c1e;
   color: #f2f2f7;
-  border-radius: 16px;
-  padding: 12px;
   box-shadow: var(--shadow);
   font-size: 12px;
 }
+.dev-chip {
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.dev-chip:hover {
+  background: #2c2c2e;
+}
+.dev {
+  width: min(248px, calc(100vw - 32px));
+  border-radius: 16px;
+  padding: 12px;
+}
+.dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dev-head .text-btn {
+  color: #a1a1a6;
+  font-size: 12px;
+}
 .dev h3 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 11px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -1134,12 +1159,32 @@ a {
   font-size: 11px;
   color: var(--faint);
 }
+.hour-chart {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 148px;
+}
+.hour-y {
+  width: 36px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding: 16px 0 22px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--faint);
+}
 .hour-bars,
 .week-bars {
   display: flex;
   align-items: flex-end;
   gap: 6px;
   height: 140px;
+  flex: 1;
+  min-width: 0;
 }
 .hour-col,
 .week-col {
@@ -1180,6 +1225,15 @@ a {
 .week-col small {
   font-size: 10px;
   color: var(--faint);
+}
+.hour-n {
+  min-height: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.hour-col.is-empty .hour-amt {
+  min-height: 0;
+  background: #ececef;
 }
 .channel-row,
 .inv-row {

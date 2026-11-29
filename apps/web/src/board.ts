@@ -137,6 +137,7 @@ function widgetView(
 function hourlyChart(h: H, board: LiveBoard): Node {
   const rows = board.hourly;
   const maxRev = Math.max(1, ...rows.map((row) => row.revenue));
+  const axis = [maxRev, Math.round(maxRev / 2), 0];
   return h.section
     .class("board-block")
     .children(
@@ -144,26 +145,35 @@ function hourlyChart(h: H, board: LiveBoard): Node {
         .class("block-head")
         .children(
           h.h3("分时营业额与订单"),
-          h.span.class("legend").children("柱高为营业额，数字为订单"),
+          h.span.class("legend").children("柱高为营业额，柱上为订单数"),
         ),
       h.div
-        .class("hour-bars")
+        .class("hour-chart")
         .children(
-          ...rows.map((row) =>
-            h.div
-              .class("hour-col")
-              .children(
-                h.small(`${row.orders}`),
+          h.div
+            .class("hour-y")
+            .children(...axis.map((value) => h.span(value === 0 ? "0" : `¥${value}`))),
+          h.div
+            .class("hour-bars")
+            .children(
+              ...rows.map((row) =>
                 h.div
-                  .class("hour-stack")
+                  .class(row.orders || row.revenue ? "hour-col" : "hour-col is-empty")
                   .children(
+                    row.orders > 0
+                      ? h.small.class("hour-n").children(String(row.orders))
+                      : h.span.class("hour-n"),
                     h.div
-                      .class("hour-amt")
-                      .attr("style", `height:${Math.round((row.revenue / maxRev) * 100)}%`),
+                      .class("hour-stack")
+                      .children(
+                        h.div
+                          .class("hour-amt")
+                          .attr("style", `height:${Math.round((row.revenue / maxRev) * 100)}%`),
+                      ),
+                    h.small.class("hour-h").children(row.label.replace(":00", "")),
                   ),
-                h.small(row.label.replace(":00", "")),
               ),
-          ),
+            ),
         ),
     );
 }
