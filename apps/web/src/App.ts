@@ -900,7 +900,11 @@ function chatColumn(
       Boolean(line.artifactId),
   );
   const approvals = (dash?.approvals ?? []).filter(
-    (card) => card.taskId && (!card.threadId || card.threadId === threadId),
+    (card) =>
+      card.taskId &&
+      (!card.threadId ||
+        card.threadId === threadId ||
+        card.threadId === dash?.activeEmployeeId),
   );
   if (lines.length === 0 && !dash?.partial && approvals.length === 0 && !model.awaiting) {
     return h.div

@@ -670,7 +670,7 @@ async function dashboardOf(
         ? message.timestamp
         : Date.now();
     const at = demoTime(rawAt, shop.clockAnchors, shop.clock);
-    const threadId = state.employeeId;
+    const threadId = state.activeThreadId || "main";
     if (message.role === "assistant") {
       for (const call of callsOf(message.content)) {
         if (call.name === "upsert_artifact") continue;
