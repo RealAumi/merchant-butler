@@ -23,14 +23,24 @@ interface Env {
   };
 }
 
+/** celld loads .dev.vars as Worker bindings, not process.env. Copy text bindings so Gemini can see the key. Never log values. */
+function applyVars(env: object): void {
+  for (const [name, value] of Object.entries(env as Record<string, unknown>)) {
+    if (typeof value === "string" && value.length > 0 && process.env[name] === undefined) {
+      process.env[name] = value;
+    }
+  }
+}
+
 export class MerchantAgent {
   #ctx: Door;
   #handle: MerchantHandle | undefined;
   #opening: Promise<void> | undefined;
   #merchantId: MerchantId | undefined;
 
-  constructor(ctx: Door, _env: Env) {
+  constructor(ctx: Door, env: Env) {
     this.#ctx = ctx;
+    applyVars(env);
   }
 
   async #open(merchantId: MerchantId): Promise<void> {
@@ -85,6 +95,7 @@ export class MerchantAgent {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    applyVars(env);
     const url = new URL(request.url);
     if (url.pathname === "/api/health") {
       const id = env.MERCHANT.idFromName("wang-noodle");
