@@ -760,7 +760,7 @@ async function dashboardOf(
       role: "proactive",
       text: report.text,
       at: report.at,
-      threadId: state.employeeId,
+      threadId: state.activeThreadId || "main",
     });
   }
   for (const artifact of state.artifacts) {
@@ -769,7 +769,7 @@ async function dashboardOf(
       role: "proactive",
       text: artifact.title,
       at: artifact.createdAt,
-      threadId: state.employeeId,
+      threadId: state.activeThreadId || "main",
       artifactId: artifact.id,
     });
   }

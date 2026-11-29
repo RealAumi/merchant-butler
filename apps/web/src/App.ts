@@ -889,7 +889,11 @@ function chatColumn(
 ) {
   const threadId = dash?.activeThreadId ?? "main";
   const lines = (dash?.messages ?? []).filter(
-    (line) => !line.threadId || line.threadId === threadId,
+    (line) =>
+      !line.threadId ||
+      line.threadId === threadId ||
+      line.threadId === dash?.activeEmployeeId ||
+      Boolean(line.artifactId),
   );
   const approvals = (dash?.approvals ?? []).filter(
     (card) => card.taskId && (!card.threadId || card.threadId === threadId),
