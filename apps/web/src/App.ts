@@ -753,7 +753,7 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
           : h.span(),
         model.error ? h.div.class("banner err").children(model.error) : h.span(),
         model.notice ? h.div.class("banner info").children(model.notice) : h.span(),
-        chatColumn(h, model, dash, shop),
+        chatColumn(h, model, dash, shop, overlaying),
         overlaying
           ? h.span()
           : h.div.class("composer-dock").children(
@@ -885,6 +885,7 @@ function chatColumn(
   model: typeof Model.Type,
   dash: Dashboard | null,
   shop: (typeof merchants)[number],
+  overlaying = false,
 ) {
   const threadId = dash?.activeThreadId ?? "main";
   const lines = (dash?.messages ?? []).filter(
@@ -907,16 +908,18 @@ function chatColumn(
                 h.p(
                   `我是${employeeName(dash) ?? "店长助理"}，一直在这家店值班。直接打字交代就行，不必找按钮。`,
                 ),
-                h.div
-                  .class("hints")
-                  .children(
-                    ...hints(model.merchantId).map((text) =>
-                      h.button
-                        .class("hint")
-                        .on("click", Message.FilledDraft({ text }))
-                        .children(text),
-                    ),
-                  ),
+                overlaying
+                  ? h.span()
+                  : h.div
+                      .class("hints")
+                      .children(
+                        ...hints(model.merchantId).map((text) =>
+                          h.button
+                            .class("hint")
+                            .on("click", Message.FilledDraft({ text }))
+                            .children(text),
+                        ),
+                      ),
               ),
           ),
       );
