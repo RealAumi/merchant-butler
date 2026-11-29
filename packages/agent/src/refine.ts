@@ -39,7 +39,13 @@ function assistantText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .map((block) => {
-      if (block && typeof block === "object" && "type" in block && block.type === "text" && "text" in block) {
+      if (
+        block &&
+        typeof block === "object" &&
+        "type" in block &&
+        block.type === "text" &&
+        "text" in block
+      ) {
         return String(block.text);
       }
       return "";
@@ -47,8 +53,17 @@ function assistantText(content: unknown): string {
     .join("");
 }
 
-function usageOf(payload: unknown): { readonly inputTokens: number | null; readonly outputTokens: number | null } {
-  if (!payload || typeof payload !== "object" || !("usage" in payload) || !payload.usage || typeof payload.usage !== "object") {
+function usageOf(payload: unknown): {
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+} {
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("usage" in payload) ||
+    !payload.usage ||
+    typeof payload.usage !== "object"
+  ) {
     return { inputTokens: null, outputTokens: null };
   }
   const usage = payload.usage as Record<string, unknown>;
@@ -60,31 +75,40 @@ function usageOf(payload: unknown): { readonly inputTokens: number | null; reado
   };
 }
 
-export function parseJudgeTag(raw: string): { readonly tag: VerdictTag; readonly reason: string } | null {
+export function parseJudgeTag(
+  raw: string,
+): { readonly tag: VerdictTag; readonly reason: string } | null {
   const match = raw.match(/\{[\s\S]*\}/);
   if (match === null) return null;
   try {
     const parsed = JSON.parse(match[0]) as { tag?: unknown; reason?: unknown };
     if (typeof parsed.tag !== "string" || !isTag(parsed.tag)) return null;
-    const reason = typeof parsed.reason === "string" && parsed.reason.trim() ? parsed.reason.trim() : "小模型没有给出理由";
+    const reason =
+      typeof parsed.reason === "string" && parsed.reason.trim()
+        ? parsed.reason.trim()
+        : "小模型没有给出理由";
     return { tag: parsed.tag, reason };
   } catch {
     return null;
   }
 }
 
-export function parseDecisionChoice(payload: unknown): { readonly tag: VerdictTag; readonly reason: string } | null {
+export function parseDecisionChoice(
+  payload: unknown,
+): { readonly tag: VerdictTag; readonly reason: string } | null {
   if (!payload || typeof payload !== "object" || !("answers" in payload)) return null;
   const answers = (payload as { answers?: unknown }).answers;
   if (!answers || typeof answers !== "object") return null;
   const answer = (answers as Record<string, unknown>).tag;
   if (!answer || typeof answer !== "object") return null;
   const record = answer as { type?: unknown; choice?: unknown; confidence?: unknown };
-  if (record.type !== "choice" || typeof record.choice !== "string" || !isTag(record.choice)) return null;
+  if (record.type !== "choice" || typeof record.choice !== "string" || !isTag(record.choice))
+    return null;
   const confidence = typeof record.confidence === "number" ? record.confidence : null;
-  const reason = confidence === null
-    ? `判断模型选择 ${record.choice}`
-    : `判断模型选择 ${record.choice}，置信度 ${confidence.toFixed(2)}`;
+  const reason =
+    confidence === null
+      ? `判断模型选择 ${record.choice}`
+      : `判断模型选择 ${record.choice}，置信度 ${confidence.toFixed(2)}`;
   return { tag: record.choice, reason };
 }
 
@@ -101,7 +125,15 @@ export async function refineVerdict(
   judgeModelId: string | null = boundJudgeModel,
 ): Promise<RefineResult> {
   if (models === null || judgeModelId === null) {
-    return { verdict: budget, latencyMs: 0, modelId: null, raw: "", error: null, inputTokens: null, outputTokens: null };
+    return {
+      verdict: budget,
+      latencyMs: 0,
+      modelId: null,
+      raw: "",
+      error: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
   }
   if (isDecisionModel(judgeModelId)) {
     return refineWithDecisionApi(alert, duties, budget, judgeModelId);
@@ -135,7 +167,12 @@ export async function refineVerdict(
           content: JSON.stringify({
             concerns: duties.concerns,
             peakOnlyP0: duties.peakOnlyP0,
-            alert: { kind: alert.kind, severity: alert.severity, title: alert.title, detail: alert.detail },
+            alert: {
+              kind: alert.kind,
+              severity: alert.severity,
+              title: alert.title,
+              detail: alert.detail,
+            },
             budget: budget._tag,
           }),
         },
@@ -209,7 +246,12 @@ async function refineWithDecisionApi(
         input: JSON.stringify({
           concerns: duties.concerns,
           peakOnlyP0: duties.peakOnlyP0,
-          alert: { kind: alert.kind, severity: alert.severity, title: alert.title, detail: alert.detail },
+          alert: {
+            kind: alert.kind,
+            severity: alert.severity,
+            title: alert.title,
+            detail: alert.detail,
+          },
           budget: budget._tag,
         }),
         questions: {

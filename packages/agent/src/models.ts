@@ -50,9 +50,14 @@ export async function listGeminiModels(key: string): Promise<readonly string[]> 
     const response = await fetch(url, { headers: { "x-goog-api-key": key } });
     if (!response.ok) {
       const detail = await response.text();
-      throw new Error(`Gemini 模型列表请求失败（HTTP ${response.status}）：${detail.slice(0, 180)}`);
+      throw new Error(
+        `Gemini 模型列表请求失败（HTTP ${response.status}）：${detail.slice(0, 180)}`,
+      );
     }
-    const body = (await response.json()) as { models?: { name?: string }[]; nextPageToken?: string };
+    const body = (await response.json()) as {
+      models?: { name?: string }[];
+      nextPageToken?: string;
+    };
     for (const model of body.models ?? []) {
       const name = model.name ?? "";
       ids.push(name.startsWith("models/") ? name.slice("models/".length) : name);
@@ -63,12 +68,18 @@ export async function listGeminiModels(key: string): Promise<readonly string[]> 
   return ids;
 }
 
-export function pickModel(available: readonly string[], preferred: readonly string[], override: string | undefined): string {
+export function pickModel(
+  available: readonly string[],
+  preferred: readonly string[],
+  override: string | undefined,
+): string {
   const chosen = override?.trim();
   if (chosen) return chosen;
   const found = preferred.find((id) => available.includes(id));
   if (found) return found;
-  throw new Error(`Gemini 模型列表里没有 ${preferred[0] ?? "指定模型"}。用 GEMINI_JUDGE_MODEL 或 GEMINI_AGENT_MODEL 指定一个列表里的 id。`);
+  throw new Error(
+    `Gemini 模型列表里没有 ${preferred[0] ?? "指定模型"}。用 GEMINI_JUDGE_MODEL 或 GEMINI_AGENT_MODEL 指定一个列表里的 id。`,
+  );
 }
 
 export async function prepareModels(explicitMode?: string): Promise<PreparedModels> {
@@ -147,6 +158,12 @@ export async function prepareModels(explicitMode?: string): Promise<PreparedMode
   return {
     models,
     faux: null,
-    choice: { mode, provider: "compatible", modelId, judgeModelId: null, label: `兼容接口 ${modelId}` },
+    choice: {
+      mode,
+      provider: "compatible",
+      modelId,
+      judgeModelId: null,
+      label: `兼容接口 ${modelId}`,
+    },
   };
 }

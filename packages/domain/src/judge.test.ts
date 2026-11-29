@@ -54,7 +54,12 @@ describe("interruption budget", () => {
 
   it("rolls off-peak business hours into the daily report", () => {
     const verdict = judgeAlert(
-      alert({ kind: "low_inventory", severity: "P0", fingerprint: "stock:1", suggestedAction: "delist_dish" }),
+      alert({
+        kind: "low_inventory",
+        severity: "P0",
+        fingerprint: "stock:1",
+        suggestedAction: "delist_dish",
+      }),
       noodle.duties,
       [],
       midAfternoon,
@@ -64,7 +69,12 @@ describe("interruption budget", () => {
 
   it("rolls closed hours into the daily report even for P0", () => {
     const verdict = judgeAlert(
-      alert({ kind: "bad_review", severity: "P0", fingerprint: "review:late", suggestedAction: "reply_review" }),
+      alert({
+        kind: "bad_review",
+        severity: "P0",
+        fingerprint: "review:late",
+        suggestedAction: "reply_review",
+      }),
       noodle.duties,
       [],
       lateNight,
@@ -75,7 +85,12 @@ describe("interruption budget", () => {
   it("stays silent when the concern is not this merchant's job", () => {
     const bbq = merchantById("night-bbq");
     const verdict = judgeAlert(
-      alert({ kind: "bad_review", severity: "P0", fingerprint: "review:bbq", merchantId: "night-bbq" }),
+      alert({
+        kind: "bad_review",
+        severity: "P0",
+        fingerprint: "review:bbq",
+        merchantId: "night-bbq",
+      }),
       bbq.duties,
       [],
       scenarioClock("revenue_drop"),
@@ -88,7 +103,12 @@ describe("interruption budget", () => {
       { fingerprint: "review:1", kind: "bad_review", at: noon - 10 * 60_000, verdict: "Approval" },
     ];
     const verdict = judgeAlert(
-      alert({ kind: "bad_review", severity: "P0", fingerprint: "review:1", suggestedAction: "reply_review" }),
+      alert({
+        kind: "bad_review",
+        severity: "P0",
+        fingerprint: "review:1",
+        suggestedAction: "reply_review",
+      }),
       noodle.duties,
       history,
       noon,
@@ -101,7 +121,12 @@ describe("interruption budget", () => {
       { fingerprint: "review:1", kind: "bad_review", at: noon - 5 * 60_000, verdict: "Approval" },
     ];
     const verdict = judgeAlert(
-      alert({ kind: "bad_review", severity: "P0", fingerprint: "review:2", suggestedAction: "reply_review" }),
+      alert({
+        kind: "bad_review",
+        severity: "P0",
+        fingerprint: "review:2",
+        suggestedAction: "reply_review",
+      }),
       noodle.duties,
       history,
       noon,

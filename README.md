@@ -24,10 +24,10 @@ pnpm scenario      # 四段场景。有 GEMINI_API_KEY 时再跑一遍真模型
 
 ## 三家种子店
 
-| 店 | 老板在意什么 | 高峰 |
-| --- | --- | --- |
-| 老王面馆 · 望京 | 差评、库存 | 11:00–13:30，17:00–20:30 |
-| 江南小馆 · 国贸 | 出餐、差评 | 11:30–14:00 |
+| 店                | 老板在意什么 | 高峰                         |
+| ----------------- | ------------ | ---------------------------- |
+| 老王面馆 · 望京   | 差评、库存   | 11:00–13:30，17:00–20:30     |
+| 江南小馆 · 国贸   | 出餐、差评   | 11:30–14:00                  |
 | 夜猫烧烤 · 三里屯 | 营业额、库存 | 19:00–23:30，营业到凌晨 2 点 |
 
 场景页可以把同一件事灌进三家。差评潮在 11:10：老王要审批，江南收进日报，夜猫保持沉默。
@@ -65,14 +65,14 @@ flowchart LR
 
 版本都钉死在各包的 `package.json` 里。
 
-| 库 | 版本 | 用在哪 |
-| --- | --- | --- |
-| pnpm | 10.33.4 | workspace |
-| vite-plus | 1.8.0 | `vp test` / `vp dev` / `vp build`，根上的 `vite.config.ts` |
-| celld | 安装脚本当时的 v0.6.3 | `celld dev packages/worker`，一个商户一个 SQLite Durable Object |
-| `@earendil-works/pi-durable` | 1.7.0 | 每个商户一个 Harness，SQLite 存储、`sleepUntil`、signal、`beforeTool` 审批、`restartLimit: 4` |
-| `effect` | 4.1.7 | 领域类型、`effect/http-api` 上的接口合同、Schema 校验请求 |
-| `@effect/ui` `@effect/ui-kit` `@effect/ui-devtools` | pkg.pr.new `77391ee` | 网页。`tsconfig` 开了 `strict` 和 `exactOptionalPropertyTypes`。开发时右下角有 DevTools |
+| 库                                                  | 版本                  | 用在哪                                                                                        |
+| --------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
+| pnpm                                                | 10.33.4               | workspace                                                                                     |
+| vite-plus                                           | 1.8.0                 | `vp test` / `vp dev` / `vp build`，根上的 `vite.config.ts`                                    |
+| celld                                               | 安装脚本当时的 v0.6.3 | `celld dev packages/worker`，一个商户一个 SQLite Durable Object                               |
+| `@earendil-works/pi-durable`                        | 1.7.0                 | 每个商户一个 Harness，SQLite 存储、`sleepUntil`、signal、`beforeTool` 审批、`restartLimit: 4` |
+| `effect`                                            | 4.1.7                 | 领域类型、`effect/http-api` 上的接口合同、Schema 校验请求                                     |
+| `@effect/ui` `@effect/ui-kit` `@effect/ui-devtools` | pkg.pr.new `77391ee`  | 网页。`tsconfig` 开了 `strict` 和 `exactOptionalPropertyTypes`。开发时右下角有 DevTools       |
 
 Effect UI 还不在 npm 上，三个包必须用同一个提交号。pnpm 会报 peer 对不上，可以忽略，实际用的是这一个快照。
 

@@ -4,7 +4,7 @@
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
-    "bindings": [{ "name": "MERCHANT", "class_name": "MerchantAgent" }]
+    "bindings": [{ "name": "MERCHANT", "class_name": "MerchantAgent" }],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MerchantAgent"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MerchantAgent"] }],
 }

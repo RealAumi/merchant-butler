@@ -1,4 +1,11 @@
-import { MERCHANT_IDS, type DutyFile, type MemoryFact, type MerchantId, type MerchantProfile, type Routine } from "./types.ts";
+import {
+  MERCHANT_IDS,
+  type DutyFile,
+  type MemoryFact,
+  type MerchantId,
+  type MerchantProfile,
+  type Routine,
+} from "./types.ts";
 
 const noonPeak = [
   { start: "11:00", end: "13:30" },

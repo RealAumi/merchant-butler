@@ -3,7 +3,11 @@ import { SpanStatusCode, trace } from "@opentelemetry/api";
 const tracer = trace.getTracer("merchant-butler", "0.0.0");
 
 /** Spans go out when the process has registered an OpenTelemetry provider. */
-export async function traced<T>(name: string, attributes: Record<string, string>, run: () => Promise<T>): Promise<T> {
+export async function traced<T>(
+  name: string,
+  attributes: Record<string, string>,
+  run: () => Promise<T>,
+): Promise<T> {
   return await tracer.startActiveSpan(name, { attributes }, async (span) => {
     try {
       const value = await run();

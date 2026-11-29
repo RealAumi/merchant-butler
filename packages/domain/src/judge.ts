@@ -24,7 +24,8 @@ export function judgeAlert(
   }
 
   const repeated = history.some(
-    (mark) => mark.fingerprint === alert.fingerprint && within(mark, now, duties.repeatSuppressMinutes),
+    (mark) =>
+      mark.fingerprint === alert.fingerprint && within(mark, now, duties.repeatSuppressMinutes),
   );
   if (repeated) {
     return { _tag: "Silent", reason: "同样的事刚处理过，不再重复提醒" };

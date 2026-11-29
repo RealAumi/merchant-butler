@@ -11,10 +11,15 @@ const port = Number(process.env.BUTLER_PORT ?? 9876);
 const dataDir = process.env.BUTLER_DATA ?? ".data/merchants";
 
 function tracesUrl(): string | null {
-  const explicit = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() || process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-  if (explicit) return explicit.endsWith("/v1/traces") ? explicit : `${explicit.replace(/\/$/, "")}/v1/traces`;
+  const explicit =
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim() ||
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  if (explicit)
+    return explicit.endsWith("/v1/traces") ? explicit : `${explicit.replace(/\/$/, "")}/v1/traces`;
   if ((process.env.OPIK_API_KEY ?? "").trim()) {
-    const base = (process.env.OPIK_BASE_URL ?? "https://www.comet.com/opik/api/v1/private/otel").replace(/\/$/, "");
+    const base = (
+      process.env.OPIK_BASE_URL ?? "https://www.comet.com/opik/api/v1/private/otel"
+    ).replace(/\/$/, "");
     return `${base}/v1/traces`;
   }
   return null;
@@ -84,13 +89,16 @@ const server = createServer((req, res) => {
   const request = new Request(`http://127.0.0.1:${port}${req.url ?? "/"}`, {
     method: req.method,
     headers: req.headers as HeadersInit,
-    body: req.method === "GET" || req.method === "HEAD" ? undefined : new ReadableStream({
-      start(controller) {
-        req.on("data", (chunk) => controller.enqueue(chunk));
-        req.on("end", () => controller.close());
-        req.on("error", (error) => controller.error(error));
-      },
-    }),
+    body:
+      req.method === "GET" || req.method === "HEAD"
+        ? undefined
+        : new ReadableStream({
+            start(controller) {
+              req.on("data", (chunk) => controller.enqueue(chunk));
+              req.on("end", () => controller.close());
+              req.on("error", (error) => controller.error(error));
+            },
+          }),
     duplex: "half",
   } as RequestInit);
   void handleApi(request, desk)

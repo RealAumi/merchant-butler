@@ -39,7 +39,14 @@ async function waitHealthy(tries) {
 }
 
 let api;
-const celldChild = start(celld, ["dev", "packages/worker", "--port", process.env.BUTLER_PORT, "--host", "127.0.0.1"]);
+const celldChild = start(celld, [
+  "dev",
+  "packages/worker",
+  "--port",
+  process.env.BUTLER_PORT,
+  "--host",
+  "127.0.0.1",
+]);
 const celldRuntime = await waitHealthy(16);
 if (celldRuntime === "celld") {
   api = celldChild;
@@ -56,9 +63,13 @@ if (celldRuntime === "celld") {
   }
 }
 
-const web = start(path.join(root, "node_modules", ".bin", "vp"), ["dev", "--host", "127.0.0.1", "--port", "43117"], {
-  cwd: path.join(root, "apps", "web"),
-});
+const web = start(
+  path.join(root, "node_modules", ".bin", "vp"),
+  ["dev", "--host", "127.0.0.1", "--port", "43117"],
+  {
+    cwd: path.join(root, "apps", "web"),
+  },
+);
 
 function shutdown() {
   for (const child of [web, api, ...children]) child.kill("SIGTERM");
