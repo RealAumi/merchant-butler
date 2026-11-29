@@ -58,7 +58,7 @@ export interface DataSource {
 
 export interface EmployeeCard {
   readonly id: EmployeeId;
-  readonly conversationId: string;
+  readonly conversationId: number;
   readonly name: string;
   readonly title: string;
   readonly tagline: string;

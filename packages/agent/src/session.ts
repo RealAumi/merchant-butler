@@ -197,6 +197,13 @@ function actionTitle(action: GatedAction): string {
   }
 }
 
+function convId(value: unknown): number {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new Error("员工对话编号无效");
+  return n;
+}
+
 export async function openMerchant(options: OpenMerchantOptions): Promise<MerchantHandle> {
   const context: Context = BACKGROUND_CONTEXT;
   const prepared = await prepareModels(options.mode);
@@ -279,9 +286,9 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     return asMerchant(raw) ?? freshMerchant(options.merchantId, Date.now(), root.id);
   }
 
-  async function readEmployee(conversationId: string): Promise<ButlerState> {
+  async function readEmployee(conversationId: number): Promise<ButlerState> {
     const shop = await readShop();
-    const raw = await harness.snapshot(ButlerDoc, conversationId, context);
+    const raw = await harness.snapshot(ButlerDoc, convId(conversationId), context);
     const emp =
       asState(raw) ?? freshEmployee(options.merchantId, mustTemplate("manager"), shop.clock, shop);
     return applyShop(emp, shop);
@@ -299,13 +306,13 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
   }
 
   async function editEmployee(
-    conversationId: string,
+    conversationId: number,
     change: (state: ButlerState) => ButlerState,
     alsoShop?: (shop: MerchantState, emp: ButlerState) => MerchantState,
   ): Promise<void> {
     await harness.commit(async (tx) => {
       const shopDoc = await tx.doc(MerchantDoc);
-      const empDoc = await tx.doc(ButlerDoc, conversationId);
+      const empDoc = await tx.doc(ButlerDoc, convId(conversationId));
       const shop = asMerchant(shopDoc) ?? freshMerchant(options.merchantId, Date.now(), root.id);
       const emp = applyShop(
         asState(empDoc) ??
@@ -329,16 +336,17 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     );
   }
 
-  async function conversationOf(conversationId: string): Promise<Conversation> {
-    if (conversationId === root.id) return root;
-    return (await harness.conversation(conversationId as never, context)) ?? root;
+  async function conversationOf(conversationId: unknown): Promise<Conversation> {
+    const id = convId(conversationId);
+    if (id === root.id) return root;
+    return (await harness.conversation(id as never, context)) ?? root;
   }
 
   async function wakePatrol(reason: string): Promise<void> {
     const shop = await readShop();
     const inspection = await harness.inspect(context);
     for (const item of shop.installed.filter((row) => !row.uninstalled)) {
-      const emp = asState(await harness.snapshot(ButlerDoc, item.conversationId, context));
+      const emp = asState(await harness.snapshot(ButlerDoc, convId(item.conversationId), context));
       let taskId = emp?.patrolTaskId ?? "";
       if (!taskId) {
         const found = inspection.tasks.find(
@@ -351,7 +359,11 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       if (taskId) {
         await harness.signal(taskId as never, Injected, emp?.wakeKey ?? "1", { reason }, context);
       } else {
-        await ensurePatrol(harness.commit.bind(harness), item.conversationId, options.merchantId);
+        await ensurePatrol(
+          harness.commit.bind(harness),
+          convId(item.conversationId),
+          options.merchantId,
+        );
       }
     }
     await flushHandoffs();
@@ -397,7 +409,11 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
   }
 
   for (const item of (await readShop()).installed.filter((row) => !row.uninstalled)) {
-    await ensurePatrol(harness.commit.bind(harness), item.conversationId, options.merchantId);
+    await ensurePatrol(
+      harness.commit.bind(harness),
+      convId(item.conversationId),
+      options.merchantId,
+    );
   }
   harness.resume();
 
@@ -517,7 +533,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
                 ...liveShop.installed,
                 {
                   templateId,
-                  conversationId: String(conversationId),
+                  conversationId,
                   unread: 0,
                   lastReadAt: liveShop.clock,
                   lastText: `${template.name}已到岗，开始按职责工作。`,
@@ -533,7 +549,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         },
         context,
       );
-      await ensurePatrol(harness.commit.bind(harness), String(created.id), options.merchantId);
+      await ensurePatrol(harness.commit.bind(harness), created.id, options.merchantId);
       await wakePatrol(`install:${templateId}`);
       return { id: templateId };
     },
@@ -629,7 +645,7 @@ async function dashboardOf(
   choice: ModelChoice,
   context: Context,
   readShop: () => Promise<MerchantState>,
-  readEmployee: (conversationId: string) => Promise<ButlerState>,
+  readEmployee: (conversationId: number) => Promise<ButlerState>,
 ): Promise<Dashboard> {
   const merchant = merchantById(options.merchantId);
   const shop = await readShop();
@@ -637,12 +653,12 @@ async function dashboardOf(
     shop.installed.find((item) => item.templateId === shop.activeEmployeeId && !item.uninstalled) ??
     shop.installed.find((item) => !item.uninstalled) ??
     shop.installed[0]!;
-  const state = await readEmployee(ref.conversationId);
-  const live = await harness.snapshot(LiveDoc, ref.conversationId as never, context);
+  const state = await readEmployee(convId(ref.conversationId));
+  const live = await harness.snapshot(LiveDoc, convId(ref.conversationId) as never, context);
   const conv =
-    ref.conversationId === root.id
+    convId(ref.conversationId) === root.id
       ? root
-      : ((await harness.conversation(ref.conversationId as never, context)) ?? root);
+      : ((await harness.conversation(convId(ref.conversationId) as never, context)) ?? root);
   const view = await conv.context(context);
   const messages: Dashboard["messages"] = [];
   const callArgs = new Map<string, { name: string; arguments: Record<string, unknown> }>();

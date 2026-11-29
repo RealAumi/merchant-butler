@@ -321,7 +321,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
               nextShop = {
                 ...nextShop,
                 installed: nextShop.installed.map((row) =>
-                  row.conversationId === String(runtime.conversationId)
+                  row.conversationId === runtime.conversationId
                     ? {
                         ...row,
                         unread: row.unread + 1,
@@ -338,7 +338,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           nextShop = {
             ...nextShop,
             installed: nextShop.installed.map((row) =>
-              row.conversationId === String(runtime.conversationId)
+              row.conversationId === runtime.conversationId
                 ? { ...row, unread: row.unread + 1, lastAt: state.clock }
                 : row,
             ),
@@ -455,7 +455,7 @@ function judgementsText(judgements: readonly Judgement[]): string {
 
 export async function ensurePatrol(
   commit: (change: (tx: Tx) => Promise<unknown>, context: Context) => Promise<unknown>,
-  conversationId: string,
+  conversationId: number,
   merchantId: MerchantId,
 ): Promise<void> {
   await commit(async (tx) => {

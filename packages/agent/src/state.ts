@@ -39,7 +39,7 @@ export interface DaxiangLine {
 
 export interface InstalledRef {
   templateId: EmployeeId;
-  conversationId: string;
+  conversationId: number;
   unread: number;
   lastReadAt: number;
   lastText: string;
@@ -53,7 +53,7 @@ export interface PendingHandoff {
   id: string;
   from: EmployeeId;
   to: EmployeeId;
-  toConversationId: string;
+  toConversationId: number;
   text: string;
   at: number;
   admitted: boolean;
@@ -168,9 +168,15 @@ export function asMerchant(value: JsonObject | undefined): MerchantState | undef
     clockAnchors: state.clockAnchors?.length
       ? state.clockAnchors
       : [{ real: Date.now(), clock: state.clock }],
-    installed: state.installed ?? [],
+    installed: (state.installed ?? []).map((item) => ({
+      ...item,
+      conversationId: Number(item.conversationId),
+    })),
     activeEmployeeId: state.activeEmployeeId || "manager",
-    handoffs: state.handoffs ?? [],
+    handoffs: (state.handoffs ?? []).map((item) => ({
+      ...item,
+      toConversationId: Number(item.toConversationId),
+    })),
     revision: state.revision ?? 0,
     lastScannedRevision: state.lastScannedRevision ?? -1,
     resumed: Boolean(state.resumed),
