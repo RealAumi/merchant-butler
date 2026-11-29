@@ -1533,9 +1533,8 @@ function paySheet(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
       h.div.class("pay-body").children(
         h.p.class("tagline").children(`购买数字员工「${item.name}」`),
         h.div.class("pay-amount").children(`¥${amount.toFixed(1)}`),
-        h.p
-          .class("tagline")
-          .children("按月订阅，可随时在员工资料里卸载。", h.br(), "此为演示，不会真实扣款。"),
+        h.p.class("tagline").children("按月订阅，可随时在员工资料里卸载。"),
+        h.p.class("tagline").children("此为演示，不会真实扣款。"),
         h.button
           .class("btn primary pay-btn")
           .on("click", Message.PressedConfirmPay({ id: item.id }))
