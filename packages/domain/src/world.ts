@@ -1,0 +1,184 @@
+import { MERCHANTS } from "./merchants.ts";
+import { shanghaiClock } from "./time.ts";
+import type { MerchantId, Order, RevenuePoint, Review, ScenarioId, Sku, World } from "./types.ts";
+
+function atHoursBefore(now: number, hours: number): number {
+  return now - hours * 60 * 60 * 1000;
+}
+
+export function seedWorld(now: number): World {
+  const day = shanghaiClock(now).dayKey;
+  const reviews: Review[] = [];
+  const orders: Order[] = [];
+  const skus: Sku[] = [];
+  const revenue: RevenuePoint[] = [];
+
+  for (const merchant of MERCHANTS) {
+    reviews.push(
+      {
+        id: `${merchant.id}-r-seed`,
+        merchantId: merchant.id,
+        author: "路过的食客",
+        rating: 5,
+        text: "熟客，味道稳。",
+        dish: merchant.id === "night-bbq" ? "羊肉串" : merchant.id === "jiangnan" ? "响油鳝糊" : "红烧牛肉面",
+        at: atHoursBefore(now, 5),
+      },
+    );
+    orders.push(
+      {
+        id: `${merchant.id}-o-seed`,
+        merchantId: merchant.id,
+        dish: merchant.id === "jiangnan" ? "龙井虾仁" : merchant.id === "night-bbq" ? "烤茄子" : "番茄鸡蛋面",
+        prepMinutes: 8,
+        promisedMinutes: 15,
+        status: "served",
+        total: merchant.id === "night-bbq" ? 128 : 42,
+        at: atHoursBefore(now, 2),
+      },
+    );
+    const stock =
+      merchant.id === "wang-noodle"
+        ? [
+            ["broth", "牛骨汤底", 20, 36],
+            ["noodle", "手擀碱面", 40, 8],
+          ]
+        : merchant.id === "jiangnan"
+          ? [
+              ["eel", "响油鳝丝", 12, 68],
+              ["shrimp", "河虾仁", 18, 58],
+            ]
+          : [
+              ["lamb", "羊肉串", 80, 6],
+              ["charcoal", "果木炭", 30, 40],
+            ];
+    for (const [id, name, quantity, price] of stock) {
+      skus.push({
+        id: `${merchant.id}-${id}`,
+        merchantId: merchant.id,
+        name: String(name),
+        unit: merchant.id === "night-bbq" && id === "lamb" ? "串" : "份",
+        quantity: Number(quantity),
+        price: Number(price),
+        listed: true,
+      });
+    }
+    revenue.push({
+      merchantId: merchant.id,
+      day,
+      amount: merchant.id === "night-bbq" ? 8600 : 4200,
+      baseline: merchant.id === "night-bbq" ? 9000 : 4000,
+    });
+  }
+
+  return { reviews, orders, skus, revenue };
+}
+
+export interface ScenarioResult {
+  readonly world: World;
+  readonly clock: number;
+  readonly headline: string;
+}
+
+/** Fixed demo clocks (Asia/Shanghai wall time on 2026-11-29). */
+export function scenarioClock(id: ScenarioId): number {
+  switch (id) {
+    case "review_wave":
+      return Date.parse("2026-11-29T03:10:00.000Z"); // 11:10
+    case "prep_rush":
+      return Date.parse("2026-11-29T04:00:00.000Z"); // 12:00
+    case "inventory_crunch":
+      return Date.parse("2026-11-29T07:40:00.000Z"); // 15:40
+    case "revenue_drop":
+      return Date.parse("2026-11-29T13:40:00.000Z"); // 21:40
+    default: {
+      const _never: never = id;
+      return _never;
+    }
+  }
+}
+
+function pushReview(world: World, review: Review): World {
+  return { ...world, reviews: [...world.reviews, review] };
+}
+
+function withOrders(world: World, extra: readonly Order[]): World {
+  return { ...world, orders: [...world.orders, ...extra] };
+}
+
+function zeroSku(world: World, merchantId: MerchantId, nameIncludes: string): World {
+  return {
+    ...world,
+    skus: world.skus.map((sku) =>
+      sku.merchantId === merchantId && sku.name.includes(nameIncludes) ? { ...sku, quantity: 0 } : sku,
+    ),
+  };
+}
+
+function dropRevenue(world: World, merchantId: MerchantId, day: string, amount: number, baseline: number): World {
+  const rest = world.revenue.filter((point) => !(point.merchantId === merchantId && point.day === day));
+  return { ...world, revenue: [...rest, { merchantId, day, amount, baseline }] };
+}
+
+export function applyScenario(base: World, id: ScenarioId): ScenarioResult {
+  const clock = scenarioClock(id);
+  const day = shanghaiClock(clock).dayKey;
+  switch (id) {
+    case "review_wave": {
+      let world = base;
+      const texts: ReadonlyArray<readonly [MerchantId, string, string]> = [
+        ["wang-noodle", "面是凉的，汤也没味。", "红烧牛肉面"],
+        ["wang-noodle", "等了四十分钟，牛肉就两块。", "红烧牛肉面"],
+        ["jiangnan", "鳝糊上得太慢，油已经凝了。", "响油鳝糊"],
+        ["night-bbq", "串是凉的，炭火味没有。", "羊肉串"],
+      ];
+      texts.forEach(([merchantId, text, dish], index) => {
+        world = pushReview(world, {
+          id: `scenario-review-${index}`,
+          merchantId,
+          author: `食客${index + 1}`,
+          rating: 1,
+          text,
+          dish,
+          at: clock - (index + 1) * 60_000,
+        });
+      });
+      return { world, clock, headline: "差评潮：三家店同时涌进一星评价" };
+    }
+    case "prep_rush": {
+      const slow: Order[] = MERCHANTS.map((merchant) => ({
+        id: `scenario-prep-${merchant.id}`,
+        merchantId: merchant.id,
+        dish: merchant.id === "jiangnan" ? "响油鳝糊" : merchant.id === "night-bbq" ? "烤生蚝" : "红烧牛肉面",
+        prepMinutes: merchant.id === "jiangnan" ? 27 : 16,
+        promisedMinutes: 12,
+        status: "cooking" as const,
+        total: 86,
+        at: clock - 20 * 60_000,
+      }));
+      return { world: withOrders(base, slow), clock, headline: "午高峰出餐超时：后厨堆单" };
+    }
+    case "inventory_crunch": {
+      let world = base;
+      world = zeroSku(world, "wang-noodle", "牛骨汤");
+      world = zeroSku(world, "night-bbq", "果木炭");
+      world = zeroSku(world, "jiangnan", "河虾仁");
+      return { world, clock, headline: "库存告急：关键原料见底" };
+    }
+    case "revenue_drop": {
+      let world = base;
+      for (const merchant of MERCHANTS) {
+        const baseline = merchant.id === "night-bbq" ? 9000 : 4000;
+        const amount = merchant.id === "night-bbq" ? 4800 : 3900;
+        world = dropRevenue(world, merchant.id, day, amount, baseline);
+      }
+      return { world, clock, headline: "营业额骤降：夜市只有平时一半" };
+    }
+    default: {
+      const _never: never = id;
+      return _never;
+    }
+  }
+}
+
+export const SCENARIO_IDS: readonly ScenarioId[] = ["review_wave", "prep_rush", "inventory_crunch", "revenue_drop"];

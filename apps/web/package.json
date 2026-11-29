@@ -1,0 +1,20 @@
+{
+  "name": "@butler/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev --host 127.0.0.1 --port 43117",
+    "build": "vp build"
+  },
+  "dependencies": {
+    "@butler/domain": "workspace:*",
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@77391ee",
+    "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@77391ee",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@77391ee",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "vite-plus": "1.8.0"
+  }
+}

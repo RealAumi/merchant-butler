@@ -1,0 +1,11 @@
+{
+  "name": "@butler/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@butler/agent": "workspace:*",
+    "@butler/domain": "workspace:*",
+    "effect": "4.1.7"
+  }
+}

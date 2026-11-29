@@ -1,0 +1,108 @@
+import { handleApi, openMerchant, type Desk, type MerchantHandle } from "@butler/agent";
+import { isMerchantId, MERCHANT_IDS, type MerchantId } from "@butler/domain";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import type { Wake } from "@earendil-works/pi-durable";
+
+interface Door {
+  storage: {
+    sql: {
+      exec: (query: string, ...bindings: unknown[]) => { toArray: () => unknown[]; next: () => unknown };
+    };
+    transaction: <T>(closure: () => Promise<T>) => Promise<T>;
+    setAlarm: (at: number) => Promise<void>;
+    deleteAlarm: () => Promise<void>;
+  };
+  blockConcurrencyWhile: <T>(fn: () => Promise<T>) => Promise<T>;
+  abort: (reason: string) => void;
+}
+
+interface Env {
+  MERCHANT: {
+    idFromName: (name: string) => unknown;
+    get: (id: unknown) => { fetch: (request: Request) => Promise<Response> };
+  };
+}
+
+export class MerchantAgent {
+  #ctx: Door;
+  #handle: MerchantHandle | undefined;
+  #opening: Promise<void> | undefined;
+  #merchantId: MerchantId | undefined;
+
+  constructor(ctx: Door, _env: Env) {
+    this.#ctx = ctx;
+  }
+
+  async #open(merchantId: MerchantId): Promise<void> {
+    const storage = await openDurableObjectSqliteStorage(this.#ctx.storage as never);
+    const onWake = (wake: Wake) => {
+      const at = wake.at ?? (wake.active ? Date.now() + 30_000 : undefined);
+      if (at === undefined) void this.#ctx.storage.deleteAlarm();
+      else void this.#ctx.storage.setAlarm(at);
+    };
+    this.#handle = await openMerchant({
+      merchantId,
+      storage,
+      runtime: "celld",
+      onWake,
+    });
+    this.#merchantId = merchantId;
+  }
+
+  async #ready(merchantId: MerchantId): Promise<MerchantHandle> {
+    if (this.#handle && this.#merchantId === merchantId) return this.#handle;
+    this.#opening ??= this.#open(merchantId);
+    await this.#opening;
+    if (!this.#handle) throw new Error("cell did not open");
+    return this.#handle;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const merchantId = url.searchParams.get("merchant");
+    if (!merchantId || !isMerchantId(merchantId)) return Response.json({ error: "missing merchant" }, { status: 400 });
+    const handle = await this.#ready(merchantId);
+    if (url.pathname === "/crash") {
+      await handle.markResumed();
+      this.#ctx.abort("demo crash");
+      return Response.json({ ok: true });
+    }
+    const desk: Desk = {
+      runtime: "celld",
+      get: async (id) => (id === merchantId ? handle : handle),
+      crash: async () => {
+        await handle.markResumed();
+        this.#ctx.abort("demo crash");
+      },
+    };
+    return handleApi(request, desk);
+  }
+
+  async alarm(): Promise<void> {
+    this.#handle?.resume();
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/health") {
+      const id = env.MERCHANT.idFromName("wang-noodle");
+      const probe = new Request("http://cell/api/health?merchant=wang-noodle");
+      const response = await env.MERCHANT.get(id).fetch(probe);
+      return response;
+    }
+    const merchant = url.pathname.split("/")[3];
+    const target = isMerchantId(merchant ?? "") ? merchant : "wang-noodle";
+    if (url.pathname === "/api/simulate") {
+      const body = await request.text();
+      await Promise.all(MERCHANT_IDS.map(async (id) => {
+        const stub = env.MERCHANT.get(env.MERCHANT.idFromName(id));
+        await stub.fetch(new Request(`http://cell/api/simulate?merchant=${id}`, { method: "POST", body, headers: request.headers }));
+      }));
+      return Response.json({ ok: true });
+    }
+    const forwarded = new Request(`${url.origin}${url.pathname}${url.search ? `${url.search}&` : "?"}merchant=${target}`, request);
+    return env.MERCHANT.get(env.MERCHANT.idFromName(String(target))).fetch(forwarded);
+  },
+};

@@ -1,0 +1,15 @@
+node_modules
+dist
+.celld
+.data
+.dev.vars
+.env
+.env.local
+*.sqlite
+*.sqlite-journal
+.vite
+.vite-plus
+coverage
+*.tsbuildinfo
+apps/web/dist
+packages/worker/dist

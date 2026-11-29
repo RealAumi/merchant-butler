@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vite-plus/test";
+import { applySideEffect, emptySideEffectLog, idempotencyKey } from "./idempotency.ts";
+import type { SideEffectRequest } from "./types.ts";
+
+const request = (toolCallId: string): SideEffectRequest => ({
+  key: idempotencyKey("wang-noodle", "task-7", toolCallId),
+  merchantId: "wang-noodle",
+  action: "reply_review",
+  payload: { reviewId: "r-1" },
+});
+
+describe("idempotency", () => {
+  it("builds the downstream key from merchant, task and tool call", () => {
+    expect(idempotencyKey("wang-noodle", "task-7", "call-9")).toBe("wang-noodle:task-7:call-9");
+  });
+
+  it("applies a side effect once and dedupes the retry", () => {
+    const first = applySideEffect(emptySideEffectLog(), request("call-9"), 1_000);
+    const second = applySideEffect(first.log, request("call-9"), 2_000);
+    expect(first.receipt.duplicate).toBe(false);
+    expect(first.receipt.summary).toContain("r-1");
+    expect(second.receipt.duplicate).toBe(true);
+    expect(second.receipt.appliedAt).toBe(1_000);
+    expect(second.log.receipts).toHaveLength(1);
+  });
+
+  it("treats a different tool call as a new effect", () => {
+    const first = applySideEffect(emptySideEffectLog(), request("call-9"), 1_000);
+    const other = applySideEffect(first.log, request("call-10"), 2_000);
+    expect(other.receipt.duplicate).toBe(false);
+    expect(other.log.receipts).toHaveLength(2);
+  });
+
+  it("dedupes delist, price and coupon the same way", () => {
+    const delist: SideEffectRequest = {
+      key: idempotencyKey("night-bbq", "task-1", "call-1"),
+      merchantId: "night-bbq",
+      action: "delist_dish",
+      payload: { name: "烤茄子" },
+    };
+    const price: SideEffectRequest = {
+      key: idempotencyKey("jiangnan", "task-2", "call-2"),
+      merchantId: "jiangnan",
+      action: "change_price",
+      payload: { name: "响油鳝糊", price: 62 },
+    };
+    const coupon: SideEffectRequest = {
+      key: idempotencyKey("night-bbq", "task-3", "call-3"),
+      merchantId: "night-bbq",
+      action: "issue_coupon",
+      payload: { name: "回客 15 元券", stock: 40 },
+    };
+    let log = emptySideEffectLog();
+    for (const item of [delist, price, coupon, coupon]) {
+      log = applySideEffect(log, item, 5).log;
+    }
+    expect(log.receipts.map((item) => item.summary)).toEqual([
+      "已下架 烤茄子",
+      "已把 响油鳝糊 改成 62 元",
+      "已发出 回客 15 元券 × 40",
+    ]);
+  });
+});

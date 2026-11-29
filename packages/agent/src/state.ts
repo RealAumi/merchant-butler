@@ -1,0 +1,101 @@
+import { defineDoc, type ConversationId, type JsonObject } from "@earendil-works/pi-durable";
+import {
+  emptySideEffectLog,
+  merchantById,
+  seedWorld,
+  type DutyFile,
+  type Judgement,
+  type MemoryFact,
+  type MerchantId,
+  type Routine,
+  type SideEffectLog,
+  type SurfacedMark,
+  type World,
+} from "@butler/domain";
+
+export interface ReportCard {
+  readonly id: string;
+  readonly title: string;
+  readonly text: string;
+  readonly at: number;
+}
+
+export interface DaxiangLine {
+  readonly text: string;
+  readonly at: number;
+}
+
+/** JSON document stored beside the merchant conversation. */
+export interface ButlerState {
+  ready: boolean;
+  merchantId: MerchantId;
+  clock: number;
+  duties: DutyFile;
+  memory: MemoryFact[];
+  routines: Routine[];
+  history: SurfacedMark[];
+  judgements: Judgement[];
+  world: World;
+  effects: SideEffectLog;
+  reports: ReportCard[];
+  daxiang: DaxiangLine[];
+  resumed: boolean;
+  wakeKey: string;
+  patrolTaskId: string;
+  lastBriefDay: string;
+  judgeTrace: JudgeTrace[];
+  revision: number;
+}
+
+export interface JudgeTrace {
+  readonly alertId: string;
+  readonly modelId: string | null;
+  readonly latencyMs: number;
+  readonly error: string | null;
+  readonly tag: string;
+}
+
+export const ButlerDoc = defineDoc<JsonObject>({
+  kind: "butler.state",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ ready: false }) as unknown as JsonObject,
+  checkpointWhen: () => false,
+});
+
+export function asState(value: JsonObject | undefined): ButlerState | undefined {
+  if (value === undefined || value["ready"] !== true) return undefined;
+  return value as unknown as ButlerState;
+}
+
+export function freshState(merchantId: MerchantId, now: number): ButlerState {
+  const merchant = merchantById(merchantId);
+  return {
+    ready: true,
+    merchantId,
+    clock: now,
+    duties: structuredClone(merchant.duties),
+    memory: merchant.memory.map((fact) => ({ ...fact })),
+    routines: merchant.routines.map((routine) => ({ ...routine })),
+    history: [],
+    judgements: [],
+    world: seedWorld(now),
+    effects: emptySideEffectLog(),
+    reports: [],
+    daxiang: [],
+    resumed: false,
+    wakeKey: "1",
+    patrolTaskId: "",
+    lastBriefDay: "",
+    judgeTrace: [],
+    revision: 0,
+  };
+}
+
+export function writeState(target: JsonObject, state: ButlerState): void {
+  Object.assign(target, state);
+}
+
+export type DocAddress = ConversationId;
