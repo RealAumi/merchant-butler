@@ -21,20 +21,11 @@ export interface PreparedModels {
   readonly faux: FauxProviderHandle | null;
 }
 
-/** Cheap and fast first, then stronger. Verified against the live list when a key is present. */
-export const PREFERRED_JUDGE_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-3.1-flash-lite",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-] as const;
+/** L2 judge. Decisions API model, not a chat fallback. */
+export const PREFERRED_JUDGE_MODELS = ["gemini-decision-1"] as const;
 
-export const PREFERRED_AGENT_MODELS = [
-  "gemini-2.5-pro",
-  "gemini-3.1-pro-preview",
-  "gemini-3.5-flash",
-  "gemini-2.5-flash",
-] as const;
+/** Front agent and background workers. */
+export const PREFERRED_AGENT_MODELS = ["gemini-4-hydrogen"] as const;
 
 export function hasGeminiKey(): boolean {
   return (process.env.GEMINI_API_KEY ?? "").trim().length > 0;
@@ -77,9 +68,7 @@ export function pickModel(available: readonly string[], preferred: readonly stri
   if (chosen) return chosen;
   const found = preferred.find((id) => available.includes(id));
   if (found) return found;
-  const flash = available.find((id) => id.includes("flash") && !id.includes("image"));
-  if (flash) return flash;
-  throw new Error(`Gemini 模型列表里没有可用的 ${preferred.join(" / ")}`);
+  throw new Error(`Gemini 模型列表里没有 ${preferred[0] ?? "指定模型"}。用 GEMINI_JUDGE_MODEL 或 GEMINI_AGENT_MODEL 指定一个列表里的 id。`);
 }
 
 export async function prepareModels(explicitMode?: string): Promise<PreparedModels> {

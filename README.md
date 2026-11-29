@@ -80,20 +80,20 @@ Effect UI 还不在 npm 上，三个包必须用同一个提交号。pnpm 会报
 
 默认是 `BUTLER_LLM=auto`：
 
-- 环境里有 `GEMINI_API_KEY`：走 Gemini。判断用便宜模型，前台和后台用更强的模型。
+- 环境里有 `GEMINI_API_KEY`：走 Gemini。第二层判断默认 `gemini-decision-1`，前台和后台默认 `gemini-4-hydrogen`。
 - 没有钥匙：走内置模拟模型，四段场景不用钥匙也能跑完。
 
 钥匙只从环境变量读。不要写进仓库。`.env.example` 里是空位。
 
 ```bash
 export GEMINI_API_KEY=你的钥匙
-# 可选。留空就按当时的模型列表，从下面的优先顺序里挑一个存在的。
-export GEMINI_JUDGE_MODEL=gemini-2.5-flash-lite
-export GEMINI_AGENT_MODEL=gemini-2.5-pro
+# 可选。不设就用 gemini-decision-1 和 gemini-4-hydrogen。
+export GEMINI_JUDGE_MODEL=
+export GEMINI_AGENT_MODEL=
 pnpm dev
 ```
 
-优先顺序写在 `packages/agent/src/models.ts`。有钥匙时会请求 `generativelanguage.googleapis.com/v1beta/models`，请求头是 `x-goog-api-key`，日志里不打印钥匙。你指定了 `GEMINI_JUDGE_MODEL` / `GEMINI_AGENT_MODEL` 就用你的，不再改口。
+有钥匙时会请求 `generativelanguage.googleapis.com/v1beta/models`，请求头是 `x-goog-api-key`，日志里不打印钥匙。你指定了 `GEMINI_JUDGE_MODEL` 或 `GEMINI_AGENT_MODEL` 就用你的。默认不再退回 2.5 系列。
 
 也可以：
 
