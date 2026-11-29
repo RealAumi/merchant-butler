@@ -20,6 +20,8 @@ function describe(request: SideEffectRequest): string {
       return `已下架 ${String(request.payload.name ?? "菜品")}`;
     case "issue_coupon":
       return `已发出 ${String(request.payload.name ?? "优惠券")} × ${String(request.payload.stock ?? "")}`;
+    case "restock":
+      return `已补货 ${String(request.payload.name ?? "原料")} ${String(request.payload.quantity ?? "")}${String(request.payload.unit ?? "份")}`;
     default: {
       const _never: never = action;
       return assertNever(_never);
@@ -50,5 +52,11 @@ export function applySideEffect(
 }
 
 export function isGatedAction(value: string): value is GatedAction {
-  return value === "reply_review" || value === "change_price" || value === "delist_dish" || value === "issue_coupon";
+  return (
+    value === "reply_review" ||
+    value === "change_price" ||
+    value === "delist_dish" ||
+    value === "issue_coupon" ||
+    value === "restock"
+  );
 }

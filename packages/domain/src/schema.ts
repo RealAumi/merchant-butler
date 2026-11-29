@@ -40,6 +40,25 @@ export const ScenarioRequest = Schema.Struct({
   scenario: Schema.Literals(["review_wave", "prep_rush", "inventory_crunch", "revenue_drop"]),
 });
 
+export const EmployeeIdRequest = Schema.Struct({
+  id: Schema.String,
+});
+
+export const InstallRequest = Schema.Struct({
+  templateId: Schema.String,
+  paid: Schema.optional(Schema.Boolean),
+  merchantId: Schema.optional(Schema.String),
+});
+
+export const ProposeRequest = Schema.Struct({
+  action: Schema.String,
+  payload: Schema.optional(Schema.Unknown),
+});
+
+export const RefreshInsightRequest = Schema.Struct({
+  id: Schema.String,
+});
+
 export const Health = Schema.Struct({
   ok: Schema.Boolean,
   runtime: Schema.Literals(["node", "celld"]),

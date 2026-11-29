@@ -1,5 +1,6 @@
 import { shanghaiClock } from "./time.ts";
-import type { DevEvent, MerchantId, Order, Review, Sku, World } from "./types.ts";
+import { ensureRevenueDay } from "./artifacts.ts";
+import type { DevEvent, MerchantId, Order, OrderChannel, Review, Sku, World } from "./types.ts";
 
 const AUTHORS = ["路过的食客", "回头客", "外卖单", "邻桌的客人", "团购客"] as const;
 const GOOD = ["味道稳，还会再来。", "出得快，汤也热。", "分量够，服务也到位。"] as const;
@@ -9,6 +10,13 @@ function dishOf(id: MerchantId): string {
   if (id === "jiangnan") return "响油鳝糊";
   if (id === "night-bbq") return "羊肉串";
   return "红烧牛肉面";
+}
+
+function channelOf(seed: string): OrderChannel {
+  const roll = hash(seed) % 10;
+  if (roll < 5) return "delivery";
+  if (roll < 8) return "dine_in";
+  return "groupbuy";
 }
 
 function hash(seed: string): number {
@@ -22,7 +30,7 @@ function pick<T>(items: readonly T[], seed: string): T {
 }
 
 export function tickWorld(world: World, merchantId: MerchantId, clock: number, steps = 1): World {
-  let next = world;
+  let next = ensureRevenueDay(world, merchantId, clock);
   for (let step = 0; step < steps; step += 1) {
     const token = `${merchantId}:${clock}:${step}`;
     const roll = hash(token) % 10;
@@ -36,6 +44,7 @@ export function tickWorld(world: World, merchantId: MerchantId, clock: number, s
       status: "served",
       total: merchantId === "night-bbq" ? 86 : 42,
       at: clock - 3 * 60_000,
+      channel: channelOf(token),
     });
     let skus: Sku[] = next.skus.map((sku) => {
       if (sku.merchantId !== merchantId || !sku.listed) return sku;
@@ -52,6 +61,7 @@ export function tickWorld(world: World, merchantId: MerchantId, clock: number, s
         text: pick(GOOD, `${token}-g`),
         dish: dishOf(merchantId),
         at: clock,
+        replied: false,
       });
     }
     const day = shanghaiClock(clock).dayKey;
@@ -81,6 +91,7 @@ export function injectDevEvent(
       text: BAD[hash(String(clock)) % BAD.length]!,
       dish,
       at: clock - 60_000,
+      replied: false,
     };
     return { ...world, reviews: [...world.reviews, review] };
   }
@@ -94,6 +105,7 @@ export function injectDevEvent(
       status: "cooking",
       total: 86,
       at: clock - 20 * 60_000,
+      channel: "dine_in",
     };
     return { ...world, orders: [...world.orders, order] };
   }

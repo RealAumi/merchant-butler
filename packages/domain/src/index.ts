@@ -9,3 +9,5 @@ export * from "./time.ts";
 export * from "./types.ts";
 export * from "./world.ts";
 export * from "./feed.ts";
+export * from "./artifacts.ts";
+export * from "./employees.ts";

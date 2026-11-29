@@ -1,3 +1,5 @@
+import type { ArtifactRecord, LiveBoard } from "./artifacts.ts";
+import type { EmployeeId, PriceTag } from "./employees.ts";
 import type {
   ChatThread,
   DutyFile,
@@ -19,6 +21,7 @@ export interface ChatLine {
   readonly toolName?: string;
   readonly toolLabel?: string;
   readonly toolStatus?: "running" | "done" | "waiting";
+  readonly artifactId?: string;
 }
 
 export interface ApprovalCard {
@@ -53,6 +56,38 @@ export interface DataSource {
   readonly connected: boolean;
 }
 
+export interface EmployeeCard {
+  readonly id: EmployeeId;
+  readonly conversationId: string;
+  readonly name: string;
+  readonly title: string;
+  readonly tagline: string;
+  readonly avatar: string;
+  readonly accent: string;
+  readonly unread: number;
+  readonly lastText: string;
+  readonly lastAt: number;
+  readonly installedAt: number;
+  readonly price: PriceTag;
+}
+
+export interface MarketListing {
+  readonly id: EmployeeId;
+  readonly name: string;
+  readonly title: string;
+  readonly tagline: string;
+  readonly description: string;
+  readonly avatar: string;
+  readonly accent: string;
+  readonly tools: readonly string[];
+  readonly dataNeeds: readonly string[];
+  readonly rating: number;
+  readonly installs: number;
+  readonly price: PriceTag;
+  readonly featured: boolean;
+  readonly installed: boolean;
+}
+
 export interface Dashboard {
   readonly merchantId: MerchantId;
   readonly name: string;
@@ -66,12 +101,17 @@ export interface Dashboard {
   readonly watches: readonly Watch[];
   readonly threads: readonly ChatThread[];
   readonly activeThreadId: string;
+  readonly employees: readonly EmployeeCard[];
+  readonly activeEmployeeId: EmployeeId;
+  readonly market: readonly MarketListing[];
   readonly messages: readonly ChatLine[];
   readonly partial: string;
   readonly approvals: readonly ApprovalCard[];
   readonly tools: readonly ToolActivity[];
   readonly judgements: readonly Judgement[];
   readonly reports: readonly ReportCard[];
+  readonly artifacts: readonly ArtifactRecord[];
+  readonly board: LiveBoard;
   readonly daxiang: readonly { readonly text: string; readonly at: number }[];
   readonly resumed: boolean;
   readonly runtime: "celld" | "node";

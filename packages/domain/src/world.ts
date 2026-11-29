@@ -1,9 +1,46 @@
 import { MERCHANTS } from "./merchants.ts";
 import { shanghaiClock } from "./time.ts";
-import type { MerchantId, Order, RevenuePoint, Review, ScenarioId, Sku, World } from "./types.ts";
+import type {
+  MerchantId,
+  Order,
+  OrderChannel,
+  RevenuePoint,
+  Review,
+  ScenarioId,
+  Sku,
+  World,
+} from "./types.ts";
 
 function atHoursBefore(now: number, hours: number): number {
   return now - hours * 60 * 60 * 1000;
+}
+
+function atHour(now: number, hour: number, minute: number): number {
+  const clock = shanghaiClock(now);
+  return now - (clock.minutesOfDay - (hour * 60 + minute)) * 60_000;
+}
+
+function hash(seed: string): number {
+  let n = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) n = Math.imul(n ^ seed.charCodeAt(i), 16777619);
+  return Math.abs(n);
+}
+
+function channelOf(seed: string): OrderChannel {
+  const roll = hash(seed) % 10;
+  if (roll < 5) return "delivery";
+  if (roll < 8) return "dine_in";
+  return "groupbuy";
+}
+
+function dishOf(id: MerchantId, seed: string): string {
+  const choices =
+    id === "jiangnan"
+      ? ["响油鳝糊", "龙井虾仁", "清蒸鲈鱼"]
+      : id === "night-bbq"
+        ? ["羊肉串", "烤茄子", "烤生蚝"]
+        : ["红烧牛肉面", "番茄鸡蛋面", "葱油拌面"];
+  return choices[hash(seed) % choices.length]!;
 }
 
 export function seedWorld(now: number): World {
@@ -14,29 +51,37 @@ export function seedWorld(now: number): World {
   const revenue: RevenuePoint[] = [];
 
   for (const merchant of MERCHANTS) {
-    reviews.push(
-      {
-        id: `${merchant.id}-r-seed`,
-        merchantId: merchant.id,
-        author: "路过的食客",
-        rating: 5,
-        text: "熟客，味道稳。",
-        dish: merchant.id === "night-bbq" ? "羊肉串" : merchant.id === "jiangnan" ? "响油鳝糊" : "红烧牛肉面",
-        at: atHoursBefore(now, 5),
-      },
-    );
-    orders.push(
-      {
-        id: `${merchant.id}-o-seed`,
-        merchantId: merchant.id,
-        dish: merchant.id === "jiangnan" ? "龙井虾仁" : merchant.id === "night-bbq" ? "烤茄子" : "番茄鸡蛋面",
-        prepMinutes: 8,
-        promisedMinutes: 15,
-        status: "served",
-        total: merchant.id === "night-bbq" ? 128 : 42,
-        at: atHoursBefore(now, 2),
-      },
-    );
+    reviews.push({
+      id: `${merchant.id}-r-seed`,
+      merchantId: merchant.id,
+      author: "路过的食客",
+      rating: 5,
+      text: "熟客，味道稳。",
+      dish:
+        merchant.id === "night-bbq"
+          ? "羊肉串"
+          : merchant.id === "jiangnan"
+            ? "响油鳝糊"
+            : "红烧牛肉面",
+      at: atHoursBefore(now, 5),
+      replied: false,
+    });
+    orders.push({
+      id: `${merchant.id}-o-seed`,
+      merchantId: merchant.id,
+      dish:
+        merchant.id === "jiangnan"
+          ? "龙井虾仁"
+          : merchant.id === "night-bbq"
+            ? "烤茄子"
+            : "番茄鸡蛋面",
+      prepMinutes: 8,
+      promisedMinutes: 15,
+      status: "served",
+      total: merchant.id === "night-bbq" ? 128 : 42,
+      at: atHoursBefore(now, 2),
+      channel: "dine_in",
+    });
     const stock =
       merchant.id === "wang-noodle"
         ? [
@@ -72,6 +117,47 @@ export function seedWorld(now: number): World {
   }
 
   return { reviews, orders, skus, revenue };
+}
+
+/** Richer living history for the desk and live boards. Scenario tests keep using seedWorld. */
+export function enrichWorld(base: World, now: number): World {
+  const clock = shanghaiClock(now);
+  const openHour = 10;
+  const lastHour = Math.max(openHour, Math.min(22, clock.hour));
+  const orders: Order[] = [...base.orders];
+  const revenue: RevenuePoint[] = [];
+  for (const merchant of MERCHANTS) {
+    const baseline = merchant.id === "night-bbq" ? 9000 : 4000;
+    let todayAmount = merchant.id === "night-bbq" ? 8600 : 4200;
+    for (let hour = openHour; hour <= lastHour; hour += 1) {
+      const count = 2 + (hash(`${merchant.id}:${hour}`) % 4);
+      for (let i = 0; i < count; i += 1) {
+        const token = `${merchant.id}:${hour}:${i}`;
+        const total =
+          merchant.id === "night-bbq" ? 68 + (hash(token) % 80) : 28 + (hash(token) % 30);
+        todayAmount += total;
+        orders.push({
+          id: `${merchant.id}-o-${hour}-${i}`,
+          merchantId: merchant.id,
+          dish: dishOf(merchant.id, token),
+          prepMinutes: 7 + (hash(`${token}-p`) % 7),
+          promisedMinutes: 15,
+          status: "served",
+          total,
+          at: atHour(now, hour, (i * 11 + 7) % 55),
+          channel: channelOf(token),
+        });
+      }
+    }
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const at = now - offset * 24 * 60 * 60 * 1000;
+      const key = shanghaiClock(at).dayKey;
+      const wobble = ((hash(`${merchant.id}:${key}`) % 21) - 8) / 100;
+      const amount = offset === 0 ? todayAmount : Math.round(baseline * (1 + wobble));
+      revenue.push({ merchantId: merchant.id, day: key, amount, baseline });
+    }
+  }
+  return { ...base, orders, revenue };
 }
 
 export interface ScenarioResult {
@@ -110,13 +196,23 @@ function zeroSku(world: World, merchantId: MerchantId, nameIncludes: string): Wo
   return {
     ...world,
     skus: world.skus.map((sku) =>
-      sku.merchantId === merchantId && sku.name.includes(nameIncludes) ? { ...sku, quantity: 0 } : sku,
+      sku.merchantId === merchantId && sku.name.includes(nameIncludes)
+        ? { ...sku, quantity: 0 }
+        : sku,
     ),
   };
 }
 
-function dropRevenue(world: World, merchantId: MerchantId, day: string, amount: number, baseline: number): World {
-  const rest = world.revenue.filter((point) => !(point.merchantId === merchantId && point.day === day));
+function dropRevenue(
+  world: World,
+  merchantId: MerchantId,
+  day: string,
+  amount: number,
+  baseline: number,
+): World {
+  const rest = world.revenue.filter(
+    (point) => !(point.merchantId === merchantId && point.day === day),
+  );
   return { ...world, revenue: [...rest, { merchantId, day, amount, baseline }] };
 }
 
@@ -141,6 +237,7 @@ export function applyScenario(base: World, id: ScenarioId): ScenarioResult {
           text,
           dish,
           at: clock - (index + 1) * 60_000,
+          replied: false,
         });
       });
       return { world, clock, headline: "差评潮：三家店同时涌进一星评价" };
@@ -149,12 +246,18 @@ export function applyScenario(base: World, id: ScenarioId): ScenarioResult {
       const slow: Order[] = MERCHANTS.map((merchant) => ({
         id: `scenario-prep-${merchant.id}`,
         merchantId: merchant.id,
-        dish: merchant.id === "jiangnan" ? "响油鳝糊" : merchant.id === "night-bbq" ? "烤生蚝" : "红烧牛肉面",
+        dish:
+          merchant.id === "jiangnan"
+            ? "响油鳝糊"
+            : merchant.id === "night-bbq"
+              ? "烤生蚝"
+              : "红烧牛肉面",
         prepMinutes: merchant.id === "jiangnan" ? 27 : 16,
         promisedMinutes: 12,
         status: "cooking" as const,
         total: 86,
         at: clock - 20 * 60_000,
+        channel: "dine_in" as const,
       }));
       return { world: withOrders(base, slow), clock, headline: "午高峰出餐超时：后厨堆单" };
     }
@@ -181,4 +284,9 @@ export function applyScenario(base: World, id: ScenarioId): ScenarioResult {
   }
 }
 
-export const SCENARIO_IDS: readonly ScenarioId[] = ["review_wave", "prep_rush", "inventory_crunch", "revenue_drop"];
+export const SCENARIO_IDS: readonly ScenarioId[] = [
+  "review_wave",
+  "prep_rush",
+  "inventory_crunch",
+  "revenue_drop",
+];

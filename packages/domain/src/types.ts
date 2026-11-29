@@ -12,7 +12,12 @@ export type AlertKind = Concern extends never
 
 export type Severity = "P0" | "P1" | "P2";
 
-export type GatedAction = "reply_review" | "change_price" | "delist_dish" | "issue_coupon";
+export type GatedAction =
+  | "reply_review"
+  | "change_price"
+  | "delist_dish"
+  | "issue_coupon"
+  | "restock";
 
 export type VerdictTag = "Silent" | "Digest" | "Interrupt" | "Approval";
 
@@ -86,6 +91,8 @@ export interface MerchantProfile {
   readonly routines: readonly Routine[];
 }
 
+export type OrderChannel = "dine_in" | "delivery" | "groupbuy";
+
 export interface Review {
   readonly id: string;
   readonly merchantId: MerchantId;
@@ -94,6 +101,7 @@ export interface Review {
   readonly text: string;
   readonly dish: string;
   readonly at: number;
+  readonly replied: boolean;
 }
 
 export interface Order {
@@ -105,6 +113,7 @@ export interface Order {
   readonly status: "cooking" | "served" | "cancelled";
   readonly total: number;
   readonly at: number;
+  readonly channel: OrderChannel;
 }
 
 export interface Sku {
