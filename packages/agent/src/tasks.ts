@@ -383,21 +383,24 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           judgements: mine,
           judgeTrace: judged.trace,
           artifacts,
-          reports: [
-            ...handedNotes,
-            ...mine
-              .filter(
-                (judgement) =>
-                  judgement.verdict._tag === "Interrupt" || judgement.verdict._tag === "Approval",
-              )
-              .map((judgement) => ({
-                id: `cause-${judgement.alert.id}`,
-                title: "根因",
-                text: `后台结论：${judgement.alert.title}。${judgement.alert.detail}`,
-                at: state.clock,
-              })),
-            ...reports,
-          ].slice(0, 30),
+          reports: mergeReports(
+            [
+              ...handedNotes,
+              ...mine
+                .filter(
+                  (judgement) =>
+                    judgement.verdict._tag === "Interrupt" || judgement.verdict._tag === "Approval",
+                )
+                .map((judgement) => ({
+                  id: `cause-${judgement.alert.id}`,
+                  title: "根因",
+                  text: `后台结论：${judgement.alert.title}。${judgement.alert.detail}`,
+                  at: state.clock,
+                })),
+              ...reports,
+            ],
+            asState(doc)?.reports,
+          ).slice(0, 30),
           lastBriefDay: dueBrief ? day : state.lastBriefDay,
           patrolTaskId: String(task.id),
           revision: state.revision ?? 0,
@@ -442,4 +445,25 @@ export async function ensurePatrol(
       { ownership: { kind: "conversation" }, conversationId: conversationId as never },
     );
   }, BACKGROUND_CONTEXT);
+}
+
+function mergeReports(
+  incoming: { id: string; title: string; text: string; at: number }[],
+  existing: { id: string; title: string; text: string; at: number }[] | undefined,
+) {
+  const rows = [...incoming];
+  const seen = new Set(rows.map((row) => row.id));
+  for (const row of existing ?? []) {
+    if (seen.has(row.id)) continue;
+    if (
+      row.title === "交接" ||
+      row.title === "已转交" ||
+      row.id.startsWith("handoff-") ||
+      row.id.startsWith("handed-")
+    ) {
+      rows.push(row);
+      seen.add(row.id);
+    }
+  }
+  return rows;
 }

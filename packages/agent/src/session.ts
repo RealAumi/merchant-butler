@@ -799,6 +799,39 @@ async function dashboardOf(
       artifactId: artifact.id,
     });
   }
+  const thread = state.activeThreadId || "main";
+  for (const item of shop.handoffs) {
+    if (item.to === ref.templateId && !messages.some((line) => line.id === item.id)) {
+      const from = employeeTemplate(item.from)?.name ?? "店长助理";
+      const body = item.text.replace(/^【交接】来自[^：:]+[：:]/, "").trim() || item.text;
+      messages.push({
+        id: item.id,
+        role: "proactive",
+        text: body,
+        at: item.at,
+        threadId: thread,
+        handoffFrom: from,
+      });
+    }
+    if (item.from === ref.templateId) {
+      const toName = employeeTemplate(item.to)?.name ?? "同事";
+      const noteId = `handed-${item.id}`;
+      if (
+        !messages.some(
+          (line) =>
+            line.id === noteId || (line.role === "note" && line.text === `已转交给${toName}`),
+        )
+      ) {
+        messages.push({
+          id: noteId,
+          role: "note",
+          text: `已转交给${toName}`,
+          at: item.at,
+          threadId: thread,
+        });
+      }
+    }
+  }
   for (const line of messages) {
     if (line.role !== "tool" || line.toolStatus === "waiting") continue;
     const result = line.text.split("\n").slice(1).join("\n").trim();
