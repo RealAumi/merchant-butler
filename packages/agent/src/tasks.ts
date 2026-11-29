@@ -1,17 +1,30 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, SubmissionSettled, type Context, type Tx } from "@earendil-works/pi-durable";
 import {
+  catalogPrompt,
+  defaultDailyArtifact,
   formatShanghai,
   isMerchantId,
   judgeAlert,
   nextShanghaiTime,
   patrolMerchant,
   shanghaiClock,
+  specialistFor,
   type Judgement,
   type MerchantId,
 } from "@butler/domain";
 import { refineVerdict } from "./refine.ts";
-import { asState, ButlerDoc, freshState, writeState, type ButlerState } from "./state.ts";
+import {
+  applyShop,
+  asMerchant,
+  asState,
+  ButlerDoc,
+  MerchantDoc,
+  patchShop,
+  writeMerchant,
+  writeState,
+  type ButlerState,
+} from "./state.ts";
 import { Injected } from "./tools.ts";
 
 interface CauseInput {
@@ -161,16 +174,27 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
       const merchantId: MerchantId = isMerchantId(task.input.merchantId)
         ? task.input.merchantId
         : "wang-noodle";
+      const shopRaw = await runtime.snapshot(MerchantDoc, context);
+      const shop = asMerchant(shopRaw as never);
       const loaded = asState(await runtime.snapshot(ButlerDoc, runtime.conversationId, context));
-      const state = loaded ?? freshState(merchantId, runtime.now());
+      if (loaded === undefined || shop === undefined) {
+        return {
+          status: "sleeping" as const,
+          until: runtime.now() + 20_000,
+          signals: [Injected.key("1")],
+          checkpoint: { phase: "scan" as const },
+        };
+      }
+      const state = applyShop(loaded, shop);
       const seenRevision = state.revision ?? 0;
       const key = task.state.wake ? String(Number(state.wakeKey) + 1) : state.wakeKey;
       const judged = await judgeAlerts(state, merchantId);
-      const judgements = judged.judgements;
       const handle = await runtime.conversation(runtime.conversationId, context);
       await runtime.commit(async (tx) => {
         const doc = await tx.doc(ButlerDoc, runtime.conversationId);
-        const latest = asState(doc) ?? state;
+        const shopDoc = await tx.doc(MerchantDoc);
+        const latestShop = asMerchant(shopDoc) ?? shop;
+        const latest = applyShop(asState(doc) ?? state, latestShop);
         if (latest.revision !== seenRevision) {
           writeState(doc, { ...latest, wakeKey: key });
           return {
@@ -180,9 +204,61 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
             checkpoint: { phase: "scan" as const },
           };
         }
-        const spoken = judgements.map(promptFor).find((prompt) => prompt !== null);
+        const installed = latestShop.installed.filter((item) => !item.uninstalled);
+        const specialists = new Set(installed.map((item) => item.templateId));
+        const mine = judged.judgements.filter((item) => {
+          if (state.employeeId !== "manager") return true;
+          const spec = specialistFor(item.alert.kind);
+          return !specialists.has(spec) || spec === "manager";
+        });
+        const handed = judged.judgements.filter((item) => !mine.includes(item));
+        let nextShop = latestShop;
+        for (const item of handed) {
+          const spec = specialistFor(item.alert.kind);
+          const target = installed.find((row) => row.templateId === spec);
+          if (target === undefined) continue;
+          const targetDoc = await tx.doc(ButlerDoc, target.conversationId);
+          const targetState = asState(targetDoc);
+          const text = `【交接】来自店长助理：${item.alert.title}。${item.alert.detail}`;
+          if (targetState) {
+            writeState(targetDoc, {
+              ...targetState,
+              reports: [
+                { id: `handoff-${item.alert.id}`, title: "交接", text, at: state.clock },
+                ...targetState.reports,
+              ].slice(0, 30),
+            });
+          }
+          nextShop = {
+            ...nextShop,
+            handoffs: [
+              ...nextShop.handoffs,
+              {
+                id: `handoff-${item.alert.id}`,
+                from: "manager",
+                to: spec,
+                toConversationId: target.conversationId,
+                text,
+                at: state.clock,
+                admitted: false,
+              },
+            ],
+            installed: nextShop.installed.map((row) =>
+              row.templateId === spec
+                ? {
+                    ...row,
+                    unread: nextShop.activeEmployeeId === spec ? row.unread : row.unread + 1,
+                    lastText: item.alert.title,
+                    lastAt: state.clock,
+                  }
+                : row,
+            ),
+          };
+        }
+        const spoken = mine.map(promptFor).find((prompt) => prompt !== null);
+        let admitted = false;
         if (spoken !== undefined && handle !== undefined) {
-          const fingerprint = judgements.find((judgement) => promptFor(judgement) === spoken)?.alert
+          const fingerprint = mine.find((judgement) => promptFor(judgement) === spoken)?.alert
             .fingerprint;
           try {
             await handle.admit(tx, {
@@ -190,6 +266,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
               content: spoken,
               requestId: `patrol:${fingerprint ?? "note"}`,
             });
+            admitted = true;
           } catch {
             // Busy or already admitted. The dashboard still shows the judgement.
           }
@@ -199,24 +276,37 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
         const brief = state.routines.find(
           (routine) => routine.kind === "daily_brief" && routine.enabled,
         );
-        const dueBrief = brief !== undefined && state.lastBriefDay !== day;
-        if (dueBrief && handle !== undefined) {
-          try {
-            await handle.admit(tx, {
-              type: "input",
-              content: [
-                "【日报】请给老板写一份今日简报。用自然、简洁的中文，分短段落或条目。",
-                "必须覆盖：营业额、订单与出餐、评价、库存、待办。",
-                "不要出现 Silent、Digest、Interrupt、Approval 这些英文词，不要提工具或模型，直接写简报。",
-                briefContext(state, merchantId, judgements),
-              ].join("\n"),
-              requestId: `brief:${day}`,
-            });
-          } catch {
-            // Busy; the next patrol can try again if lastBriefDay is unchanged.
+        const financeInstalled = specialists.has("finance");
+        const dueBrief =
+          brief !== undefined &&
+          state.lastBriefDay !== day &&
+          !(state.employeeId === "manager" && financeInstalled);
+        let artifacts = [...state.artifacts];
+        if (dueBrief) {
+          const id = `brief-${day}`;
+          if (!artifacts.some((item) => item.id === id)) {
+            artifacts = [defaultDailyArtifact(id, state.clock, state.employeeId), ...artifacts];
+          }
+          if (handle !== undefined) {
+            try {
+              await handle.admit(tx, {
+                type: "input",
+                content: [
+                  `【看板】今日简报已打开为活看板。请调用 upsert_artifact：id=${id}，kind=daily_brief，title=今日简报。`,
+                  `widgets 从目录里按对老板最有用的顺序挑选，通常包括 kpi_revenue,kpi_orders,kpi_prep,kpi_rating,chart_hourly,list_prep_timeout,list_reviews,bars_inventory,checklist_todos,narrative_insight。`,
+                  `insight 不超过 80 字，只写判断和建议，不要写具体数字、金额、星级或库存份数。`,
+                  `目录：${catalogPrompt()}。`,
+                  "不要再写一篇长简报，数字由看板实时绑定。",
+                ].join("\n"),
+                requestId: `brief:${day}`,
+              });
+              admitted = true;
+            } catch {
+              // Busy; the next patrol can try again if lastBriefDay is unchanged.
+            }
           }
         }
-        const digests = judgements.filter((item) => item.verdict._tag === "Digest");
+        const digests = mine.filter((item) => item.verdict._tag === "Digest");
         if (digests.length > 0 && !dueBrief) {
           const text = [
             ...new Set(digests.map((item) => `${item.alert.title}。${item.verdict.reason}`)),
@@ -227,11 +317,36 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           );
           if (!reports.some((report) => report.id === id || report.text === text)) {
             reports.unshift({ id, title: "摘要", text, at: state.clock });
+            if (nextShop.activeEmployeeId !== state.employeeId) {
+              nextShop = {
+                ...nextShop,
+                installed: nextShop.installed.map((row) =>
+                  row.conversationId === String(runtime.conversationId)
+                    ? {
+                        ...row,
+                        unread: row.unread + 1,
+                        lastText: text.slice(0, 24),
+                        lastAt: state.clock,
+                      }
+                    : row,
+                ),
+              };
+            }
           }
+        }
+        if (admitted && nextShop.activeEmployeeId !== state.employeeId) {
+          nextShop = {
+            ...nextShop,
+            installed: nextShop.installed.map((row) =>
+              row.conversationId === String(runtime.conversationId)
+                ? { ...row, unread: row.unread + 1, lastAt: state.clock }
+                : row,
+            ),
+          };
         }
         const history = [
           ...state.history,
-          ...judgements.map((judgement) => ({
+          ...mine.map((judgement) => ({
             fingerprint: judgement.alert.fingerprint,
             kind: judgement.alert.kind,
             at: state.clock,
@@ -242,10 +357,11 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           ...state,
           wakeKey: key,
           history: history.slice(-80),
-          judgements,
+          judgements: mine,
           judgeTrace: judged.trace,
+          artifacts,
           reports: [
-            ...judgements
+            ...mine
               .filter(
                 (judgement) =>
                   judgement.verdict._tag === "Interrupt" || judgement.verdict._tag === "Approval",
@@ -263,8 +379,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           revision: state.revision ?? 0,
           lastScannedRevision: state.revision ?? 0,
         });
-        // Do not tx.createTask() from this phase. pi-durable 1.7 writes the child with a null
-        // tasks.status and then fails the session. The conclusion above is the background result.
+        writeMerchant(shopDoc, patchShop(nextShop, state));
         return {
           status: "sleeping" as const,
           until: nextRealWake(state, runtime.now()),
@@ -274,6 +389,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
       }, context);
     },
   },
+
   abort: async (_task, runtime, context) => {
     await runtime.commit(
       () => ({ status: "terminal" as const, outcome: { status: "aborted" as const } }),

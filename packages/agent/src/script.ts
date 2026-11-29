@@ -18,7 +18,8 @@ function textOf(content: unknown): string {
   return content
     .map((block) => {
       if (typeof block === "string") return block;
-      if (block && typeof block === "object" && "text" in block && typeof block.text === "string") return block.text;
+      if (block && typeof block === "object" && "text" in block && typeof block.text === "string")
+        return block.text;
       return "";
     })
     .join("");
@@ -34,6 +35,12 @@ function closing(toolName: string): string {
       return "菜已经下架。重复提交不会再下一次。";
     case "issue_coupon":
       return "券已发出。重复提交不会再发一批。";
+    case "restock":
+      return "货已补上。重复提交不会再补一次。";
+    case "upsert_artifact":
+      return "看板已经更新，数字会跟着店里的情况一起变。";
+    case "handoff_to":
+      return "已经交给同事，对方会在自己的对话里接着处理。";
     case "query_orders":
     case "query_prep":
     case "query_reviews":
@@ -74,14 +81,68 @@ export const scriptedReply: FauxResponseFactory = (context) => {
       return fauxAssistantMessage(fauxText("参数读不出来，我先不动店里的数据。"));
     }
   }
-  if (text.includes("【日报】") || text.includes("今天怎么样")) {
-    return fauxAssistantMessage(fauxText("今天先看三件事：差评有没有回、出餐有没有拖、原料够不够今晚。明细在右边的日报里。"));
+  if (text.includes("【看板】") || text.includes("【日报】")) {
+    const id = (text.match(/id=([a-z0-9-]+)/) ?? [])[1] ?? "brief-today";
+    return fauxAssistantMessage(
+      [
+        fauxToolCall("upsert_artifact", {
+          id,
+          title: "今日简报",
+          kind: "daily_brief",
+          widgets:
+            "kpi_revenue,kpi_orders,kpi_prep,kpi_rating,chart_hourly,list_prep_timeout,list_reviews,bars_inventory,checklist_todos,narrative_insight",
+          insight: "店里整体还稳，先盯着出餐和库存，有差评记得及时回。",
+        }),
+      ],
+      { stopReason: "toolUse" },
+    );
+  }
+  if (/渠道占比/.test(text)) {
+    return fauxAssistantMessage(
+      [
+        fauxToolCall("upsert_artifact", {
+          id: "brief-today",
+          title: "今日简报",
+          kind: "daily_brief",
+          widgets:
+            "kpi_revenue,kpi_orders,kpi_prep,kpi_rating,chart_hourly,chart_channel_mix,list_prep_timeout,list_reviews,bars_inventory,checklist_todos,narrative_insight",
+          insight: "外卖占比不低，渠道结构值得一看，库存和差评也别放松。",
+        }),
+      ],
+      { stopReason: "toolUse" },
+    );
+  }
+  if (/本周营业额看板/.test(text)) {
+    return fauxAssistantMessage(
+      [
+        fauxToolCall("upsert_artifact", {
+          id: "weekly-revenue",
+          title: "本周营业额看板",
+          kind: "custom_board",
+          widgets: "chart_weekly_revenue,kpi_revenue,narrative_insight",
+          insight: "这周生意有起伏，可以对照平时的水平看一看哪些天偏弱。",
+        }),
+      ],
+      { stopReason: "toolUse" },
+    );
+  }
+  if (text.includes("今天怎么样")) {
+    return fauxAssistantMessage(
+      fauxText("今天先看三件事：差评有没有回、出餐有没有拖、原料够不够今晚。明细在右边的日报里。"),
+    );
   }
   if (text.trim().length === 0) return fauxAssistantMessage(fauxText("我在。"));
-  return fauxAssistantMessage(fauxText(`收到。我按这家店的职责看了一眼：「${text.slice(0, 80)}」。要查差评、出餐、库存或营业额，直接说。`));
+  return fauxAssistantMessage(
+    fauxText(
+      `收到。我按这家店的职责看了一眼：「${text.slice(0, 80)}」。要查差评、出餐、库存或营业额，直接说。`,
+    ),
+  );
 };
 
-export function installScript(setResponses: (responses: FauxResponseFactory[]) => void, appendResponses: (responses: FauxResponseFactory[]) => void): void {
+export function installScript(
+  setResponses: (responses: FauxResponseFactory[]) => void,
+  appendResponses: (responses: FauxResponseFactory[]) => void,
+): void {
   const step: FauxResponseFactory = (context, options, state, model) => {
     appendResponses([step]);
     return scriptedReply(context, options, state, model);

@@ -1,6 +1,10 @@
 import {
   ApprovalRequest,
   ChatRequest,
+  EmployeeIdRequest,
+  InstallRequest,
+  ProposeRequest,
+  RefreshInsightRequest,
   InjectEventRequest,
   isMerchantId,
   MemoryPatchRequest,
@@ -192,6 +196,30 @@ export async function handleApi(request: Request, desk: Desk): Promise<Response>
       }
       if (request.method === "POST" && action === "ack-resume") {
         await handle.ackResume();
+        return json({ ok: true });
+      }
+      if (request.method === "POST" && action === "employees" && extra === "open") {
+        const payload = Schema.decodeUnknownSync(EmployeeIdRequest)(await bodyOf(request));
+        await handle.openEmployee(payload.id);
+        return json({ ok: true });
+      }
+      if (request.method === "POST" && action === "employees" && extra === "install") {
+        const payload = Schema.decodeUnknownSync(InstallRequest)(await bodyOf(request));
+        return json(await handle.installEmployee(payload.templateId, payload.paid ?? false));
+      }
+      if (request.method === "POST" && action === "employees" && extra === "uninstall") {
+        const payload = Schema.decodeUnknownSync(EmployeeIdRequest)(await bodyOf(request));
+        await handle.uninstallEmployee(payload.id);
+        return json({ ok: true });
+      }
+      if (request.method === "POST" && action === "propose") {
+        const payload = Schema.decodeUnknownSync(ProposeRequest)(await bodyOf(request));
+        const body = asPayload(payload.payload) ?? {};
+        return json(await handle.propose(payload.action, body));
+      }
+      if (request.method === "POST" && action === "artifacts" && extra === "refresh") {
+        const payload = Schema.decodeUnknownSync(RefreshInsightRequest)(await bodyOf(request));
+        await handle.refreshInsight(payload.id);
         return json({ ok: true });
       }
     }

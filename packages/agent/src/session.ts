@@ -9,17 +9,24 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   applyScenario,
+  boardFlags,
+  buildLiveBoard,
+  EMPLOYEE_CATALOG,
+  employeeTemplate,
   formatShanghai,
   injectDevEvent,
   isGatedAction,
+  isEmployeeId,
   loudest,
   merchantById,
+  mustTemplate,
   scenarioClock,
   seedWorld,
   tickWorld,
   type Dashboard,
   type DevEvent,
   type DutyFile,
+  type EmployeeId,
   type GatedAction,
   type MemoryFact,
   type MerchantId,
@@ -28,9 +35,23 @@ import {
   type Watch,
 } from "@butler/domain";
 import { daxiangChannel } from "./channels.ts";
+import { composeInsight } from "./insight.ts";
 import { bindJudge } from "./refine.ts";
 import { prepareModels, type ModelChoice } from "./models.ts";
-import { asState, ButlerDoc, freshState, writeState, type ButlerState } from "./state.ts";
+import {
+  applyShop,
+  asMerchant,
+  asState,
+  ButlerDoc,
+  freshEmployee,
+  freshMerchant,
+  MerchantDoc,
+  patchShop,
+  writeMerchant,
+  writeState,
+  type ButlerState,
+  type MerchantState,
+} from "./state.ts";
 import { Analyze, ensurePatrol, Patrol } from "./tasks.ts";
 import { Approval, createButlerExtension, Injected } from "./tools.ts";
 
@@ -61,6 +82,14 @@ export interface MerchantHandle {
   saveWatches(watches: readonly Watch[]): Promise<void>;
   newThread(): Promise<string>;
   openThread(id: string): Promise<void>;
+  openEmployee(id: string): Promise<void>;
+  installEmployee(templateId: string, paid?: boolean): Promise<{ readonly id: string }>;
+  uninstallEmployee(id: string): Promise<void>;
+  propose(
+    action: string,
+    payload: Record<string, string | number | boolean>,
+  ): Promise<{ readonly submissionId: string }>;
+  refreshInsight(artifactId: string): Promise<void>;
   inject(scenario: ScenarioId): Promise<void>;
   injectEvent(event: DevEvent): Promise<void>;
   tick(minutes: number): Promise<void>;
@@ -75,6 +104,7 @@ const GATED: ReadonlySet<string> = new Set<GatedAction>([
   "change_price",
   "delist_dish",
   "issue_coupon",
+  "restock",
 ]);
 
 const PARKED_TOOL_TEXT = "Tool result unavailable: history ends before this call completed.";
@@ -90,10 +120,13 @@ const TOOL_LABELS: Record<string, string> = {
   create_routine: "安排了例行任务",
   set_routine: "更新了例行任务",
   create_watch: "设置了监控",
+  upsert_artifact: "更新了看板",
+  handoff_to: "交给了同事",
   reply_review: "准备回复评价",
   change_price: "准备改价",
   delist_dish: "准备下架菜品",
   issue_coupon: "准备发放优惠券",
+  restock: "准备补货",
 };
 
 function textOf(content: unknown): string {
@@ -129,20 +162,6 @@ function callsOf(
   return calls;
 }
 
-function titleFromUtterance(text: string): string {
-  const raw = text.trim();
-  if (!raw) return "新对话";
-  if (/叫我/.test(raw)) return "称呼习惯";
-  if (/差评|评价/.test(raw)) return "查看评价";
-  if (/日报|早报/.test(raw)) return "每日早报";
-  if (/库存|少于|提醒我/.test(raw)) return "库存监控";
-  if (/回客券|发券|优惠券/.test(raw)) return "发放回客券";
-  if (/出餐|超时/.test(raw)) return "出餐情况";
-  if (/营业额/.test(raw)) return "营业额";
-  const short = raw.slice(0, 12);
-  return short.length < raw.length ? `${short}…` : short;
-}
-
 const FILLER = /审批卡上确认|在审批卡上|等你批准后再说|可以改金额/;
 const STALE_BRIEF = /这阵子没有新的异常/;
 
@@ -159,12 +178,23 @@ function demoTime(
   return realTs + (chosen.clock - chosen.real);
 }
 
-function threadAt(marks: ButlerState["threadMarks"], at: number): string {
-  let id = marks[0]?.threadId ?? "main";
-  for (const mark of marks) {
-    if (mark.at <= at) id = mark.threadId;
+function actionTitle(action: GatedAction): string {
+  switch (action) {
+    case "reply_review":
+      return "回复差评";
+    case "change_price":
+      return "改价";
+    case "delist_dish":
+      return "下架菜品";
+    case "issue_coupon":
+      return "发券";
+    case "restock":
+      return "补货";
+    default: {
+      const _never: never = action;
+      return _never;
+    }
   }
-  return id;
 }
 
 export async function openMerchant(options: OpenMerchantOptions): Promise<MerchantHandle> {
@@ -200,69 +230,205 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     agent: {
       model: { provider: prepared.choice.provider, modelId: prepared.choice.modelId },
       instructions:
-        "你是美团餐饮商户的智能管家。用自然、简洁的中文跟老板说话。只使用业务工具。改价、下架、回复差评、发券必须等老板批准。",
+        "你是美团餐饮商户的数字员工「店长助理」。用自然、简洁的中文跟老板说话。只使用业务工具。改价、下架、回复差评、发券、补货必须等老板批准。",
       maxTurns: 10,
     },
   });
-  await harness.commit(async (tx) => {
-    const doc = await tx.doc(ButlerDoc, root.id);
-    if (asState(doc) === undefined) writeState(doc, freshState(options.merchantId, Date.now()));
-  }, context);
-  await ensurePatrol(harness.commit.bind(harness), root.id, options.merchantId);
-  harness.resume();
 
-  async function readState(): Promise<ButlerState> {
-    const raw = await harness.snapshot(ButlerDoc, root.id, context);
-    return asState(raw) ?? freshState(options.merchantId, Date.now());
+  await harness.commit(async (tx) => {
+    const shopDoc = await tx.doc(MerchantDoc);
+    const rootDoc = await tx.doc(ButlerDoc, root.id);
+    const existingShop = asMerchant(shopDoc);
+    const existingEmp = asState(rootDoc);
+    const now = Date.now();
+    if (existingShop === undefined) {
+      const shop = existingEmp
+        ? {
+            ...freshMerchant(options.merchantId, existingEmp.clock, root.id),
+            clock: existingEmp.clock,
+            clockAnchors: existingEmp.clockAnchors,
+            world: existingEmp.world,
+            effects: existingEmp.effects,
+            revision: existingEmp.revision,
+            lastScannedRevision: existingEmp.lastScannedRevision,
+            resumed: existingEmp.resumed,
+          }
+        : freshMerchant(options.merchantId, now, root.id);
+      writeMerchant(shopDoc, shop);
+      writeState(
+        rootDoc,
+        existingEmp
+          ? { ...existingEmp, employeeId: "manager", artifacts: existingEmp.artifacts ?? [] }
+          : freshEmployee(options.merchantId, mustTemplate("manager"), now, shop),
+      );
+    } else if (existingEmp === undefined) {
+      writeState(
+        rootDoc,
+        freshEmployee(
+          options.merchantId,
+          mustTemplate("manager"),
+          existingShop.clock,
+          existingShop,
+        ),
+      );
+    }
+  }, context);
+
+  async function readShop(): Promise<MerchantState> {
+    const raw = await harness.snapshot(MerchantDoc, context);
+    return asMerchant(raw) ?? freshMerchant(options.merchantId, Date.now(), root.id);
   }
 
-  async function edit(change: (state: ButlerState) => ButlerState): Promise<void> {
+  async function readEmployee(conversationId: string): Promise<ButlerState> {
+    const shop = await readShop();
+    const raw = await harness.snapshot(ButlerDoc, conversationId, context);
+    const emp =
+      asState(raw) ?? freshEmployee(options.merchantId, mustTemplate("manager"), shop.clock, shop);
+    return applyShop(emp, shop);
+  }
+
+  async function editShop(change: (state: MerchantState) => MerchantState): Promise<MerchantState> {
+    let next: MerchantState | undefined;
     await harness.commit(async (tx) => {
-      const doc = await tx.doc(ButlerDoc, root.id);
-      const state = asState(doc) ?? freshState(options.merchantId, Date.now());
-      writeState(doc, change(state));
+      const doc = await tx.doc(MerchantDoc);
+      const state = asMerchant(doc) ?? freshMerchant(options.merchantId, Date.now(), root.id);
+      next = change(state);
+      writeMerchant(doc, next);
+    }, context);
+    return next ?? (await readShop());
+  }
+
+  async function editEmployee(
+    conversationId: string,
+    change: (state: ButlerState) => ButlerState,
+    alsoShop?: (shop: MerchantState, emp: ButlerState) => MerchantState,
+  ): Promise<void> {
+    await harness.commit(async (tx) => {
+      const shopDoc = await tx.doc(MerchantDoc);
+      const empDoc = await tx.doc(ButlerDoc, conversationId);
+      const shop = asMerchant(shopDoc) ?? freshMerchant(options.merchantId, Date.now(), root.id);
+      const emp = applyShop(
+        asState(empDoc) ??
+          freshEmployee(options.merchantId, mustTemplate("manager"), shop.clock, shop),
+        shop,
+      );
+      const next = change(emp);
+      writeState(empDoc, next);
+      writeMerchant(shopDoc, alsoShop ? alsoShop(shop, next) : patchShop(shop, next));
     }, context);
   }
 
+  async function activeRef(shop?: MerchantState) {
+    const live = shop ?? (await readShop());
+    return (
+      live.installed.find(
+        (item) => item.templateId === live.activeEmployeeId && !item.uninstalled,
+      ) ??
+      live.installed.find((item) => !item.uninstalled) ??
+      live.installed[0]!
+    );
+  }
+
+  async function conversationOf(conversationId: string): Promise<Conversation> {
+    if (conversationId === root.id) return root;
+    return (await harness.conversation(conversationId as never, context)) ?? root;
+  }
+
   async function wakePatrol(reason: string): Promise<void> {
-    const after = await readState();
-    let taskId = after.patrolTaskId;
-    if (!taskId) {
-      const inspection = await harness.inspect(context);
-      const found = inspection.tasks.find((task) => task.record.kind === "butler.patrol");
-      taskId = found === undefined ? "" : String(found.record.id);
+    const shop = await readShop();
+    const inspection = await harness.inspect(context);
+    for (const item of shop.installed.filter((row) => !row.uninstalled)) {
+      const emp = asState(await harness.snapshot(ButlerDoc, item.conversationId, context));
+      let taskId = emp?.patrolTaskId ?? "";
+      if (!taskId) {
+        const found = inspection.tasks.find(
+          (task) =>
+            task.record.kind === "butler.patrol" &&
+            String(task.record.conversationId ?? "") === item.conversationId,
+        );
+        taskId = found === undefined ? "" : String(found.record.id);
+      }
+      if (taskId) {
+        await harness.signal(taskId as never, Injected, emp?.wakeKey ?? "1", { reason }, context);
+      } else {
+        await ensurePatrol(harness.commit.bind(harness), item.conversationId, options.merchantId);
+      }
     }
-    if (taskId) {
-      await harness.signal(taskId as never, Injected, after.wakeKey, { reason }, context);
-    }
+    await flushHandoffs();
     harness.resume();
   }
+
+  async function flushHandoffs(): Promise<void> {
+    const shop = await readShop();
+    for (const item of shop.handoffs.filter((row) => !row.admitted)) {
+      const conv = await conversationOf(item.toConversationId);
+      try {
+        await conv.submit(
+          {
+            type: "input",
+            content: `${item.text}\n请按你的职责接着处理，必要时调用工具。`,
+            requestId: item.id,
+          },
+          context,
+        );
+        await editShop((state) => ({
+          ...state,
+          handoffs: state.handoffs.map((row) =>
+            row.id === item.id ? { ...row, admitted: true } : row,
+          ),
+        }));
+      } catch {
+        /* busy; next wake will retry */
+      }
+    }
+  }
+
+  async function bumpRoster(
+    shop: MerchantState,
+    employeeId: EmployeeId,
+    patch: Partial<MerchantState["installed"][number]>,
+  ): Promise<MerchantState> {
+    return {
+      ...shop,
+      installed: shop.installed.map((item) =>
+        item.templateId === employeeId ? { ...item, ...patch } : item,
+      ),
+    };
+  }
+
+  for (const item of (await readShop()).installed.filter((row) => !row.uninstalled)) {
+    await ensurePatrol(harness.commit.bind(harness), item.conversationId, options.merchantId);
+  }
+  harness.resume();
 
   return {
     merchantId: options.merchantId,
     choice: prepared.choice,
     resume: () => harness.resume(),
     close: () => harness.close(context),
-    dashboard: () => dashboardOf(harness, root, options, prepared.choice, context),
+    dashboard: () =>
+      dashboardOf(harness, root, options, prepared.choice, context, readShop, readEmployee),
     async chat(text, requestId) {
-      await edit((state) => ({
-        ...state,
-        threads: state.threads.map((thread) =>
-          thread.id === state.activeThreadId
-            ? {
-                ...thread,
-                title: thread.title === "新对话" ? titleFromUtterance(text) : thread.title,
-                lastAt: Date.now(),
-              }
-            : thread,
-        ),
-      }));
-      const submission = await root.submit({ type: "input", content: text, requestId }, context);
+      const shop = await readShop();
+      const ref = await activeRef(shop);
+      const now = Date.now();
+      await editShop((state) =>
+        bumpRoster(state, ref.templateId, {
+          lastText: text,
+          lastAt: now,
+          unread: 0,
+          lastReadAt: now,
+        }),
+      );
+      const submission = await (
+        await conversationOf(ref.conversationId)
+      ).submit({ type: "input", content: text, requestId }, context);
       return { submissionId: submission.id };
     },
     async decide(taskId, callId, allow, payload) {
       if (payload) {
-        await edit((state) => ({
+        const ref = await activeRef();
+        await editEmployee(ref.conversationId, (state) => ({
           ...state,
           approvalEdits: { ...state.approvalEdits, [callId]: payload },
         }));
@@ -270,10 +436,12 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       return harness.signal(taskId as never, Approval, callId, { allow }, context);
     },
     async saveDuties(duties) {
-      await edit((state) => ({ ...state, duties }));
+      const ref = await activeRef();
+      await editEmployee(ref.conversationId, (state) => ({ ...state, duties }));
     },
     async remember(text) {
-      await edit((state) => ({
+      const ref = await activeRef();
+      await editEmployee(ref.conversationId, (state) => ({
         ...state,
         memory: [
           ...state.memory,
@@ -282,62 +450,153 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       }));
     },
     async updateMemory(facts) {
-      await edit((state) => ({ ...state, memory: [...facts] }));
+      const ref = await activeRef();
+      await editEmployee(ref.conversationId, (state) => ({ ...state, memory: [...facts] }));
     },
     async saveRoutines(routines) {
-      await edit((state) => ({ ...state, routines: [...routines] }));
+      const ref = await activeRef();
+      await editEmployee(ref.conversationId, (state) => ({ ...state, routines: [...routines] }));
     },
     async saveWatches(watches) {
-      await edit((state) => ({ ...state, watches: [...watches] }));
+      const ref = await activeRef();
+      await editEmployee(ref.conversationId, (state) => ({ ...state, watches: [...watches] }));
     },
     async newThread() {
-      const id = `thread-${Date.now()}`;
-      const now = Date.now();
-      await edit((state) => ({
-        ...state,
-        threads: [...state.threads, { id, title: "新对话", createdAt: now, lastAt: now }],
-        activeThreadId: id,
-        threadMarks: [...state.threadMarks, { at: now, threadId: id }],
-      }));
-      return id;
+      return (await activeRef()).templateId;
     },
     async openThread(id) {
+      await this.openEmployee(id);
+    },
+    async openEmployee(id) {
+      if (!isEmployeeId(id)) return;
       const now = Date.now();
-      await edit((state) => ({
+      await editShop((state) => {
+        if (!state.installed.some((item) => item.templateId === id && !item.uninstalled))
+          return state;
+        return bumpRoster({ ...state, activeEmployeeId: id }, id, { unread: 0, lastReadAt: now });
+      });
+    },
+    async installEmployee(templateId, paid = false) {
+      if (!isEmployeeId(templateId)) throw new Error("没有这个数字员工");
+      const template = mustTemplate(templateId);
+      const shop = await readShop();
+      const existing = shop.installed.find((item) => item.templateId === templateId);
+      if (existing && !existing.uninstalled) return { id: templateId };
+      const paidUntil =
+        paid && template.price.kind === "monthly" ? shop.clock + 30 * 24 * 60 * 60 * 1000 : null;
+      if (existing) {
+        await editShop((state) =>
+          bumpRoster(state, templateId, { uninstalled: false, paidUntil, unread: 0 }),
+        );
+        await ensurePatrol(
+          harness.commit.bind(harness),
+          existing.conversationId,
+          options.merchantId,
+        );
+        return { id: templateId };
+      }
+      const created = await harness.createConversation(
+        {
+          ownership: { kind: "ownerless" },
+          agent: {
+            model: { provider: prepared.choice.provider, modelId: prepared.choice.modelId },
+            instructions: `你是美团餐饮商户的数字员工「${template.name}」。${template.tagline}。用自然、简洁的中文跟老板说话。只使用自己职责内的业务工具。`,
+            maxTurns: 10,
+          },
+          init: async (tx, conversationId) => {
+            const shopDoc = await tx.doc(MerchantDoc);
+            const liveShop = asMerchant(shopDoc) ?? shop;
+            const empDoc = await tx.doc(ButlerDoc, conversationId);
+            writeState(
+              empDoc,
+              freshEmployee(options.merchantId, template, liveShop.clock, liveShop),
+            );
+            writeMerchant(shopDoc, {
+              ...liveShop,
+              installed: [
+                ...liveShop.installed,
+                {
+                  templateId,
+                  conversationId: String(conversationId),
+                  unread: 0,
+                  lastReadAt: liveShop.clock,
+                  lastText: `${template.name}已到岗，开始按职责工作。`,
+                  lastAt: liveShop.clock,
+                  installedAt: liveShop.clock,
+                  paidUntil,
+                  uninstalled: false,
+                },
+              ],
+              activeEmployeeId: templateId,
+            });
+          },
+        },
+        context,
+      );
+      await ensurePatrol(harness.commit.bind(harness), String(created.id), options.merchantId);
+      await wakePatrol(`install:${templateId}`);
+      return { id: templateId };
+    },
+    async uninstallEmployee(id) {
+      if (id === "manager") throw new Error("店长助理是默认员工，不能卸载");
+      await editShop((state) => bumpRoster(state, id as EmployeeId, { uninstalled: true }));
+      const shop = await readShop();
+      if (shop.activeEmployeeId === id) {
+        await editShop((state) => ({ ...state, activeEmployeeId: "manager" }));
+      }
+    },
+    async propose(action, payload) {
+      return this.chat(
+        `【动作】${action}\n【参数】${JSON.stringify(payload)}`,
+        `propose-${Date.now()}`,
+      );
+    },
+    async refreshInsight(artifactId) {
+      const ref = await activeRef();
+      const emp = await readEmployee(ref.conversationId);
+      const shop = await readShop();
+      const artifact = emp.artifacts.find((item) => item.id === artifactId);
+      if (artifact === undefined) return;
+      const board = buildLiveBoard(
+        shop.world,
+        options.merchantId,
+        shop.clock,
+        emp.duties,
+        shop.effects.receipts,
+      );
+      const insight = await composeInsight(prepared.choice.mode, boardFlags(board));
+      await editEmployee(ref.conversationId, (state) => ({
         ...state,
-        activeThreadId: id,
-        threadMarks: [...state.threadMarks, { at: now, threadId: id }],
+        artifacts: state.artifacts.map((item) =>
+          item.id === artifactId
+            ? { ...item, insight, insightAt: shop.clock, updatedAt: shop.clock }
+            : item,
+        ),
       }));
     },
     async inject(scenario) {
       const clock = scenarioClock(scenario);
       const applied = applyScenario(seedWorld(clock), scenario);
-      await edit((state) => ({
+      await editShop((state) => ({
         ...state,
         revision: (state.revision ?? 0) + 1,
         clock: applied.clock,
         world: applied.world,
-        history: [],
-        judgements: [],
-        judgeTrace: [],
         clockAnchors: [...state.clockAnchors, { real: Date.now(), clock: applied.clock }],
       }));
       await wakePatrol(scenario);
     },
     async injectEvent(event) {
-      await edit((state) => ({
+      await editShop((state) => ({
         ...state,
         revision: (state.revision ?? 0) + 1,
         world: injectDevEvent(state.world, options.merchantId, state.clock, event),
-        history: [],
-        judgements: [],
-        judgeTrace: [],
       }));
       await wakePatrol(event);
     },
     async tick(minutes) {
       const delta = Math.max(1, minutes) * 60_000;
-      await edit((state) => {
+      await editShop((state) => {
         const clock = state.clock + delta;
         return {
           ...state,
@@ -355,10 +614,10 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       await wakePatrol(`tick:${minutes}`);
     },
     async ackResume() {
-      await edit((state) => ({ ...state, resumed: false }));
+      await editShop((state) => ({ ...state, resumed: false }));
     },
     async markResumed() {
-      await edit((state) => ({ ...state, resumed: true }));
+      await editShop((state) => ({ ...state, resumed: true }));
     },
   };
 }
@@ -369,14 +628,22 @@ async function dashboardOf(
   options: OpenMerchantOptions,
   choice: ModelChoice,
   context: Context,
+  readShop: () => Promise<MerchantState>,
+  readEmployee: (conversationId: string) => Promise<ButlerState>,
 ): Promise<Dashboard> {
   const merchant = merchantById(options.merchantId);
-  const state =
-    asState(await harness.snapshot(ButlerDoc, root.id, context)) ??
-    freshState(options.merchantId, Date.now());
-  const live = await harness.snapshot(LiveDoc, root.id, context);
-  const view = await root.context(context);
-  const marks = state.threadMarks;
+  const shop = await readShop();
+  const ref =
+    shop.installed.find((item) => item.templateId === shop.activeEmployeeId && !item.uninstalled) ??
+    shop.installed.find((item) => !item.uninstalled) ??
+    shop.installed[0]!;
+  const state = await readEmployee(ref.conversationId);
+  const live = await harness.snapshot(LiveDoc, ref.conversationId as never, context);
+  const conv =
+    ref.conversationId === root.id
+      ? root
+      : ((await harness.conversation(ref.conversationId as never, context)) ?? root);
+  const view = await conv.context(context);
   const messages: Dashboard["messages"] = [];
   const callArgs = new Map<string, { name: string; arguments: Record<string, unknown> }>();
   const toolRows: Dashboard["tools"] = [];
@@ -386,10 +653,11 @@ async function dashboardOf(
       "timestamp" in message && typeof message.timestamp === "number"
         ? message.timestamp
         : Date.now();
-    const at = demoTime(rawAt, state.clockAnchors, state.clock);
-    const threadId = threadAt(marks, rawAt);
+    const at = demoTime(rawAt, shop.clockAnchors, shop.clock);
+    const threadId = state.employeeId;
     if (message.role === "assistant") {
       for (const call of callsOf(message.content)) {
+        if (call.name === "upsert_artifact") continue;
         callArgs.set(call.id, call);
         toolRows.push({
           callId: call.id,
@@ -447,9 +715,11 @@ async function dashboardOf(
       !text ||
       text.startsWith("【根因】") ||
       text.startsWith("【巡检】") ||
-      text.startsWith("【日报】")
+      text.startsWith("【日报】") ||
+      text.startsWith("【看板】") ||
+      text.startsWith("【动作】")
     ) {
-      if (text.startsWith("【日报】")) expectBrief = true;
+      if (text.startsWith("【日报】") || text.startsWith("【看板】")) expectBrief = true;
       continue;
     }
     if (text.includes(PARKED_TOOL_TEXT)) continue;
@@ -465,22 +735,32 @@ async function dashboardOf(
       threadId,
     });
   }
+  const hasArtifact = state.artifacts.length > 0;
   for (const report of state.reports) {
     if (STALE_BRIEF.test(report.text) || !report.text.trim()) continue;
-    const threadId = threadAt(marks, Date.now());
-    // reports already use the demo clock
+    if (hasArtifact && /简报|日报/.test(report.title + report.text)) continue;
     messages.push({
       id: report.id,
       role: "proactive",
       text: report.text,
       at: report.at,
-      threadId,
+      threadId: state.employeeId,
+    });
+  }
+  for (const artifact of state.artifacts) {
+    messages.push({
+      id: `artifact-${artifact.id}`,
+      role: "proactive",
+      text: artifact.title,
+      at: artifact.createdAt,
+      threadId: state.employeeId,
+      artifactId: artifact.id,
     });
   }
   for (const line of messages) {
     if (line.role !== "tool" || line.toolStatus === "waiting") continue;
     const result = line.text.split("\n").slice(1).join("\n").trim();
-    if (!/^已(发出|回复|改价|下架|完成)/.test(result)) continue;
+    if (!/^已(发出|回复|改价|下架|完成|补货|交给)/.test(result)) continue;
     const later = messages.some(
       (item) => item.role === "butler" && item.at >= line.at && !FILLER.test(item.text),
     );
@@ -498,7 +778,7 @@ async function dashboardOf(
   const liveTools = live?.tools ?? [];
   const approvals: Dashboard["approvals"] = [];
   for (const tool of liveTools) {
-    const threadId = state.activeThreadId;
+    const threadId = state.employeeId;
     const args = callArgs.get(tool.callId);
     const payload = { ...(args?.arguments ?? {}), ...(state.approvalEdits[tool.callId] ?? {}) };
     const detail = Object.keys(payload).length ? JSON.stringify(payload) : tool.name;
@@ -535,31 +815,81 @@ async function dashboardOf(
   const partial = partialRaw.includes(PARKED_TOOL_TEXT) ? "" : partialRaw;
   const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) =>
     rows.filter((row) => row.merchantId === options.merchantId);
-  const revenue = mine(state.world.revenue)[0];
+  const revenue =
+    mine(shop.world.revenue).find(
+      (point) => point.day === formatShanghai(shop.clock).slice(0, 10),
+    ) ?? mine(shop.world.revenue)[0];
+  const board = buildLiveBoard(
+    shop.world,
+    options.merchantId,
+    shop.clock,
+    state.duties,
+    shop.effects.receipts,
+  );
+  const employees = shop.installed
+    .filter((item) => !item.uninstalled)
+    .map((item) => {
+      const template = employeeTemplate(item.templateId) ?? mustTemplate("manager");
+      return {
+        id: item.templateId,
+        conversationId: item.conversationId,
+        name: template.name,
+        title: template.title,
+        tagline: template.tagline,
+        avatar: template.avatar,
+        accent: template.accent,
+        unread: item.unread,
+        lastText: item.lastText,
+        lastAt: item.lastAt,
+        installedAt: item.installedAt,
+        price: template.price,
+      };
+    });
+  const installedIds = new Set(employees.map((item) => item.id));
   return {
     merchantId: options.merchantId,
     name: merchant.name,
     shop: merchant.shop,
     boss: merchant.boss,
-    clock: state.clock,
-    clockLabel: formatShanghai(state.clock),
+    clock: shop.clock,
+    clockLabel: formatShanghai(shop.clock),
     duties: state.duties,
     memory: state.memory,
     routines: state.routines,
     watches: state.watches,
     threads: state.threads,
     activeThreadId: state.activeThreadId,
+    employees,
+    activeEmployeeId: ref.templateId,
+    market: EMPLOYEE_CATALOG.map((item) => ({
+      id: item.id,
+      name: item.name,
+      title: item.title,
+      tagline: item.tagline,
+      description: item.description,
+      avatar: item.avatar,
+      accent: item.accent,
+      tools: item.tools,
+      dataNeeds: item.dataNeeds,
+      rating: item.rating,
+      installs: item.installs,
+      price: item.price,
+      featured: item.featured,
+      installed: installedIds.has(item.id),
+    })),
     messages,
     partial,
     approvals,
     tools: toolRows,
     judgements: state.judgements,
     reports: state.reports,
+    artifacts: state.artifacts,
+    board,
     daxiang: state.reports.map((report) => ({
       text: daxiangChannel.render(report.text),
       at: report.at,
     })),
-    resumed: state.resumed,
+    resumed: shop.resumed,
     runtime: options.runtime,
     model: choice.label,
     llm: choice.mode,
@@ -574,37 +904,20 @@ async function dashboardOf(
       { id: "daxiang", name: "大象", detail: "店内工作沟通（模拟通道）", connected: true },
     ],
     stats: {
-      orders: mine(state.world.orders).length,
-      badReviews: mine(state.world.reviews).filter(
+      orders: mine(shop.world.orders).length,
+      badReviews: mine(shop.world.reviews).filter(
         (review) => review.rating <= state.duties.thresholds.badReviewRating,
       ).length,
-      lowStock: mine(state.world.skus)
+      lowStock: mine(shop.world.skus)
         .filter((sku) => sku.quantity < state.duties.thresholds.inventoryUnits)
         .map((sku) => sku.name),
       revenue: revenue?.amount ?? 0,
       baseline: revenue?.baseline ?? 0,
-      applied: state.effects.receipts.length,
+      applied: shop.effects.receipts.length,
     },
     loudest: loudest(state.judgements.map((item) => item.verdict._tag)),
-    revision: state.revision ?? 0,
+    revision: shop.revision ?? 0,
     lastScannedRevision: state.lastScannedRevision ?? -1,
     judgeTrace: state.judgeTrace,
   };
-}
-
-function actionTitle(action: GatedAction): string {
-  switch (action) {
-    case "reply_review":
-      return "回复差评";
-    case "change_price":
-      return "改价";
-    case "delist_dish":
-      return "下架菜品";
-    case "issue_coupon":
-      return "发券";
-    default: {
-      const _never: never = action;
-      return _never;
-    }
-  }
 }
