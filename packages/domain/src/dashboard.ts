@@ -51,12 +51,17 @@ export interface Dashboard {
     readonly applied: number;
   };
   readonly loudest: VerdictTag;
+  readonly revision: number;
+  readonly lastScannedRevision: number;
   readonly judgeTrace: readonly {
     readonly alertId: string;
     readonly modelId: string | null;
     readonly latencyMs: number;
     readonly error: string | null;
     readonly tag: string;
+    readonly inputTokens: number | null;
+    readonly outputTokens: number | null;
+    readonly raw: string;
   }[];
 }
 

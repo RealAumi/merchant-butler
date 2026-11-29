@@ -46,6 +46,10 @@ describe("approval resume", () => {
       const dash = await first.dashboard();
       return dash.approvals.find((item) => item.action === "reply_review" && item.taskId);
     });
+    const parked = await first.dashboard();
+    const parkedText = parked.messages.map((message) => message.text).join("\n");
+    expect(parkedText.includes("Tool result unavailable")).toBe(false);
+    expect(parkedText.includes("还在等你批准")).toBe(true);
     await first.close();
 
     const second = await openMerchant({

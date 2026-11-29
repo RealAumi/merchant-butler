@@ -45,6 +45,7 @@ export interface ButlerState {
   lastBriefDay: string;
   judgeTrace: JudgeTrace[];
   revision: number;
+  lastScannedRevision: number;
 }
 
 export interface JudgeTrace {
@@ -53,6 +54,9 @@ export interface JudgeTrace {
   readonly latencyMs: number;
   readonly error: string | null;
   readonly tag: string;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly raw: string;
 }
 
 export const ButlerDoc = defineDoc<JsonObject>({
@@ -91,6 +95,7 @@ export function freshState(merchantId: MerchantId, now: number): ButlerState {
     lastBriefDay: "",
     judgeTrace: [],
     revision: 0,
+    lastScannedRevision: -1,
   };
 }
 

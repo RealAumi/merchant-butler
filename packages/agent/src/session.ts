@@ -55,6 +55,10 @@ export interface MerchantHandle {
 
 const GATED: ReadonlySet<string> = new Set<GatedAction>(["reply_review", "change_price", "delist_dish", "issue_coupon"]);
 
+/** pi-durable inserts this while a parked tool has no committed result yet. */
+const PARKED_TOOL_TEXT = "Tool result unavailable: history ends before this call completed.";
+const PENDING_APPROVAL_TEXT = "这一步还在等你批准，工具先停着。";
+
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -211,6 +215,15 @@ async function dashboardOf(
       for (const call of callsOf(message.content)) callArgs.set(call.id, call);
     }
     if (!text || text.startsWith("【根因】")) continue;
+    if (text.includes(PARKED_TOOL_TEXT)) {
+      messages.push({
+        id: `pending-${messages.length}`,
+        role: "note" as const,
+        text: PENDING_APPROVAL_TEXT,
+        at: "timestamp" in message && typeof message.timestamp === "number" ? message.timestamp : state.clock,
+      });
+      continue;
+    }
     messages.push({
       id: `${message.role}-${messages.length}`,
       role: message.role === "user" ? ("boss" as const) : ("butler" as const),
@@ -235,7 +248,8 @@ async function dashboardOf(
       detail,
     });
   }
-  const partial = textOf(live?.generation?.message && "content" in live.generation.message ? live.generation.message.content : undefined);
+  const partialRaw = textOf(live?.generation?.message && "content" in live.generation.message ? live.generation.message.content : undefined);
+  const partial = partialRaw.includes(PARKED_TOOL_TEXT) ? "" : partialRaw;
   const mine = <T extends { merchantId: MerchantId }>(rows: readonly T[]) => rows.filter((row) => row.merchantId === options.merchantId);
   const revenue = mine(state.world.revenue)[0];
   return {
@@ -267,6 +281,8 @@ async function dashboardOf(
       applied: state.effects.receipts.length,
     },
     loudest: loudest(state.judgements.map((item) => item.verdict._tag)),
+    revision: state.revision ?? 0,
+    lastScannedRevision: state.lastScannedRevision ?? -1,
     judgeTrace: state.judgeTrace,
   };
 }

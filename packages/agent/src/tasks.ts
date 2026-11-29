@@ -58,6 +58,9 @@ async function judgeAlerts(
       latencyMs: refined.latencyMs,
       error: refined.error,
       tag: refined.verdict._tag,
+      inputTokens: refined.inputTokens,
+      outputTokens: refined.outputTokens,
+      raw: refined.raw,
     });
     judgements.push({ alert, verdict: refined.verdict });
     history = [
@@ -148,7 +151,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           writeState(doc, { ...latest, wakeKey: key });
           return {
             status: "sleeping" as const,
-            until: runtime.now() + 15,
+            until: runtime.now() + 1_000,
             signals: [Injected.key(key)],
             checkpoint: { phase: "scan" as const },
           };
@@ -202,6 +205,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           lastBriefDay: brief !== undefined ? day : state.lastBriefDay,
           patrolTaskId: String(task.id),
           revision: state.revision ?? 0,
+          lastScannedRevision: state.revision ?? 0,
         });
         // Do not tx.createTask() from this phase. pi-durable 1.7 writes the child with a null
         // tasks.status and then fails the session. The conclusion above is the background result.
