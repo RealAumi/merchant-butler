@@ -341,6 +341,20 @@ export function createButlerExtension(merchantId: MerchantId, tasks: readonly An
             ...liveTarget.reports,
           ].slice(0, 30),
         });
+        const sourceDoc = await tx.doc(ButlerDoc, api.conversationId);
+        const sourceState = asState(sourceDoc) ?? state;
+        writeState(sourceDoc, {
+          ...sourceState,
+          reports: [
+            {
+              id: `handed-${state.clock}-${args.employee}`,
+              title: "已转交",
+              text: `已转交给${targetTpl.name}`,
+              at: state.clock,
+            },
+            ...sourceState.reports,
+          ].slice(0, 30),
+        });
         writeMerchant(shopDoc, {
           ...liveShop,
           handoffs: [

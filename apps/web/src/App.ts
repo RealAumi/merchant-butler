@@ -181,50 +181,63 @@ const CRASH_NOTICE = "已模拟崩溃，正在等待恢复…";
 const RESUME_NOTICE = "已恢复。刚才的对话、巡检和还没批的卡片都还在。";
 
 let liveDraft = "";
+let composerNode: HTMLTextAreaElement | null = null;
 
-function hookComposer(): void {
-  if (typeof document === "undefined") return;
-  const w = window as Window & { __butlerComposerHooked?: boolean };
-  if (w.__butlerComposerHooked) return;
-  w.__butlerComposerHooked = true;
-  const capture = (event: Event) => {
-    const el = event.target;
-    if (!(el instanceof HTMLTextAreaElement) || !el.classList.contains("composer-input")) return;
+function ensureComposer(): HTMLTextAreaElement | null {
+  if (typeof document === "undefined") return null;
+  if (composerNode) return composerNode;
+  const el = document.createElement("textarea");
+  el.className = "composer-input";
+  el.rows = 1;
+  el.addEventListener("input", () => {
     liveDraft = el.value;
-  };
-  document.addEventListener("input", capture, true);
-  document.addEventListener("keyup", capture, true);
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      const el = event.target;
-      if (!(el instanceof HTMLTextAreaElement) || !el.classList.contains("composer-input")) return;
-      liveDraft = el.value;
-    },
-    true,
-  );
+  });
+  el.addEventListener("keydown", (event) => {
+    liveDraft = el.value;
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      const send = document.querySelector(".composer button.send");
+      if (send instanceof HTMLElement) send.click();
+    }
+  });
+  composerNode = el;
+  return el;
 }
 
 function readComposerText(fallback: string): string {
-  hookComposer();
+  const el =
+    composerNode ??
+    (typeof document !== "undefined" ? document.querySelector("textarea.composer-input") : null);
+  if (el instanceof HTMLTextAreaElement && el.value !== "") return el.value;
   if (liveDraft) return liveDraft;
-  if (typeof document === "undefined") return fallback;
-  const el = document.querySelector("textarea.composer-input");
-  if (el instanceof HTMLTextAreaElement) return el.value;
   return fallback;
 }
 
 function writeComposerText(text: string): void {
   liveDraft = text;
-  if (typeof document === "undefined") return;
-  const el = document.querySelector("textarea.composer-input");
-  if (el instanceof HTMLTextAreaElement && el.value !== text) el.value = text;
+  const el = ensureComposer();
+  if (el && el.value !== text) el.value = text;
 }
 
-function composerFocused(): boolean {
-  if (typeof document === "undefined") return false;
-  const el = document.activeElement;
-  return el instanceof HTMLTextAreaElement && el.classList.contains("composer-input");
+function placeComposer(placeholder: string): void {
+  const el = ensureComposer();
+  const host = typeof document !== "undefined" ? document.querySelector(".composer-host") : null;
+  if (!el || !(host instanceof HTMLElement)) return;
+  if (el.placeholder !== placeholder) el.placeholder = placeholder;
+  if (el.parentElement === host) return;
+  const focused = document.activeElement === el;
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  host.appendChild(el);
+  if (focused) {
+    el.focus();
+    if (typeof start === "number" && typeof end === "number") el.setSelectionRange(start, end);
+  }
+}
+
+function queuePlaceComposer(placeholder: string): void {
+  if (typeof requestAnimationFrame === "undefined") return;
+  requestAnimationFrame(() => placeComposer(placeholder));
 }
 
 function readApprovalEdits(callId: string): Record<string, string> {
@@ -238,12 +251,6 @@ function readApprovalEdits(callId: string): Record<string, string> {
     if (key) out[key] = node.value;
   }
   return out;
-}
-
-function editingUi(): boolean {
-  if (typeof document === "undefined") return false;
-  const el = document.activeElement;
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 }
 
 const Send = Command.make(
@@ -514,12 +521,7 @@ export const App = Html.component({
       return $.evolve({ draft: text });
     },
     PressedSend: ($) => {
-      hookComposer();
-      const text = (
-        readComposerText(liveDraft || $.model.draft) ||
-        liveDraft ||
-        $.model.draft
-      ).trim();
+      const text = readComposerText($.model.draft).trim();
       if (text === "") return $.set($.model);
       return $.run(Send.make({ id: $.model.merchantId, text }));
     },
@@ -636,14 +638,16 @@ export const App = Html.component({
       $.evolve({ profileOpen: false, openArtifactId: "" }).run(
         UninstallEmployee.make({ id: $.model.merchantId, employeeId: id }),
       ),
-    PressedOpenEmployee: ($, { id }) =>
-      $.evolve({
+    PressedOpenEmployee: ($, { id }) => {
+      writeComposerText("");
+      return $.evolve({
         openArtifactId: "",
         profileOpen: false,
         settingsOpen: false,
         sidebarOpen: false,
         draft: "",
-      }).run(OpenEmployee.make({ id: $.model.merchantId, employeeId: id })),
+      }).run(OpenEmployee.make({ id: $.model.merchantId, employeeId: id }));
+    },
     PressedOpenArtifact: ($, { id }) => {
       const dash = parseDash($.model.dash);
       return $.evolve({
@@ -725,39 +729,12 @@ export const App = Html.component({
                     let lastBeat = 0;
                     let timer: number | undefined;
                     let lastJson = "";
-                    let pending: string | null = null;
-                    let held = false;
-                    const busy = () => held || editingUi();
                     const offer = (json: string) => {
                       lastBeat = Date.now();
                       if (json === lastJson) return;
-                      if (busy()) {
-                        pending = json;
-                        return;
-                      }
                       lastJson = json;
-                      pending = null;
                       void Effect.runFork(Queue.offer(queue, Message.GotDash({ json })));
                     };
-                    const flush = () => {
-                      if (pending && !busy()) {
-                        const json = pending;
-                        pending = null;
-                        offer(json);
-                      }
-                    };
-                    const onDown = () => {
-                      held = true;
-                    };
-                    const onUp = () => {
-                      held = false;
-                      flush();
-                    };
-                    document.addEventListener("pointerdown", onDown, true);
-                    document.addEventListener("pointerup", onUp, true);
-                    document.addEventListener("pointercancel", onUp, true);
-                    document.addEventListener("focusout", flush, true);
-                    const flushTimer = window.setInterval(flush, 250);
                     const connect = () => {
                       source?.close();
                       source = new EventSource(`/api/merchants/${merchantId}/events`);
@@ -784,11 +761,6 @@ export const App = Html.component({
                         source?.close();
                         if (poll) window.clearInterval(poll);
                         if (timer) window.clearTimeout(timer);
-                        window.clearInterval(flushTimer);
-                        document.removeEventListener("pointerdown", onDown, true);
-                        document.removeEventListener("pointerup", onUp, true);
-                        document.removeEventListener("pointercancel", onUp, true);
-                        document.removeEventListener("focusout", flush, true);
                       },
                     };
                   }),
@@ -843,6 +815,9 @@ function welcome(h: Html.H, switching: boolean) {
 
 function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   const shop = shopOf(model.merchantId);
+  if (!model.marketOpen && !model.profileOpen && !model.settingsOpen && !model.payTemplateId) {
+    queuePlaceComposer(`跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`);
+  }
   const overlays = [];
   if (model.sidebarOpen) {
     overlays.push(h.div.class("scrim side").on("click", Message.PressedToggleSidebar()));
@@ -888,27 +863,21 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
         chatColumn(h, model, dash, shop, overlaying),
         overlaying
           ? h.span()
-          : h.div.class("composer-dock").children(
-              h.div.class("composer").children(
-                h.textarea
-                  .class("composer-input")
-                  .attr(
-                    "placeholder",
-                    `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
-                  )
-                  .attr("rows", "1")
-                  .value(
-                    composerFocused() ? liveDraft || readComposerText(model.draft) : model.draft,
-                  )
-                  .on("input", ({ value }) => Message.Typed({ text: value }))
-                  .on("keydown", (event) => {
-                    if (event.key === "Enter" && !event.shift && !event.composing)
-                      return Message.PressedSend();
-                    return undefined;
-                  }),
-                h.button.class("send").on("click", Message.PressedSend()).children("↑"),
+          : h.div
+              .class("composer-dock")
+              .children(
+                h.div
+                  .class("composer")
+                  .children(
+                    h.div
+                      .class("composer-host")
+                      .attr(
+                        "data-placeholder",
+                        `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
+                      ),
+                    h.button.class("send").on("click", Message.PressedSend()).children("↑"),
+                  ),
               ),
-            ),
       ),
       split && artifact && dash
         ? artifactPane(
@@ -1141,10 +1110,14 @@ function renderLine(h: Html.H, line: ChatLine, dash: Dashboard | null) {
           ),
       );
   }
+  if (line.role === "note") {
+    return h.div.class("row note").children(h.div.class("handoff-note").children(line.text));
+  }
   if (line.role === "proactive") {
     const text = cleanProactive(line.text);
-    const kicker =
-      /营业额|今日简报|每日/.test(text) || line.id.startsWith("brief")
+    const kicker = line.handoffFrom
+      ? `由${line.handoffFrom}转交`
+      : /营业额|今日简报|每日/.test(text) || line.id.startsWith("brief")
         ? "每日简报"
         : "管家主动提醒";
     return h.div

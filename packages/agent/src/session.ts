@@ -741,7 +741,8 @@ async function dashboardOf(
       text.startsWith("【巡检】") ||
       text.startsWith("【日报】") ||
       text.startsWith("【看板】") ||
-      text.startsWith("【动作】")
+      text.startsWith("【动作】") ||
+      text.startsWith("【交接】")
     ) {
       if (text.startsWith("【日报】") || text.startsWith("【看板】")) expectBrief = true;
       continue;
@@ -763,12 +764,29 @@ async function dashboardOf(
   for (const report of state.reports) {
     if (STALE_BRIEF.test(report.text) || !report.text.trim()) continue;
     if (hasArtifact && /简报|日报/.test(report.title + report.text)) continue;
+    if (report.title === "已转交" || report.text.startsWith("已转交给")) {
+      messages.push({
+        id: report.id,
+        role: "note",
+        text: report.text,
+        at: report.at,
+        threadId: state.activeThreadId || "main",
+      });
+      continue;
+    }
+    const handoffFrom =
+      report.title === "交接" || report.text.includes("【交接】")
+        ? (report.text.match(/来自([^：:]+)[：:]/)?.[1]?.trim() ?? "店长助理")
+        : undefined;
     messages.push({
       id: report.id,
       role: "proactive",
-      text: report.text,
+      text: handoffFrom
+        ? report.text.replace(/^【交接】来自[^：:]+[：:]/, "").trim() || report.text
+        : report.text,
       at: report.at,
       threadId: state.activeThreadId || "main",
+      ...(handoffFrom ? { handoffFrom } : {}),
     });
   }
   for (const artifact of state.artifacts) {

@@ -8,7 +8,8 @@
     "test": "vp test",
     "lint": "vp lint",
     "fmt": "vp fmt",
-    "check": "vp check"
+    "check": "vp check",
+    "e2e:live": "node scripts/e2e-live.mjs"
   },
   "devDependencies": {
     "esbuild": "0.25.12",

@@ -9,6 +9,7 @@ import {
   patrolMerchant,
   shanghaiClock,
   specialistFor,
+  mustTemplate,
   type Judgement,
   type MerchantId,
 } from "@butler/domain";
@@ -212,13 +213,21 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
         });
         const handed = judged.judgements.filter((item) => !mine.includes(item));
         let nextShop = latestShop;
+        const handedNotes: { id: string; title: string; text: string; at: number }[] = [];
         for (const item of handed) {
           const spec = specialistFor(item.alert.kind);
           const target = installed.find((row) => row.templateId === spec);
           if (target === undefined) continue;
           const targetDoc = await tx.doc(ButlerDoc, target.conversationId);
           const targetState = asState(targetDoc);
+          const specialistName = mustTemplate(spec).name;
           const text = `【交接】来自店长助理：${item.alert.title}。${item.alert.detail}`;
+          handedNotes.push({
+            id: `handed-${item.alert.id}`,
+            title: "已转交",
+            text: `已转交给${specialistName}`,
+            at: state.clock,
+          });
           if (targetState) {
             writeState(targetDoc, {
               ...targetState,
@@ -375,6 +384,7 @@ export const Patrol = defineTask<{ merchantId: string }, ScanState, null>({
           judgeTrace: judged.trace,
           artifacts,
           reports: [
+            ...handedNotes,
             ...mine
               .filter(
                 (judgement) =>

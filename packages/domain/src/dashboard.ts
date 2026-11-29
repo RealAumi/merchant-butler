@@ -22,6 +22,7 @@ export interface ChatLine {
   readonly toolLabel?: string;
   readonly toolStatus?: "running" | "done" | "waiting";
   readonly artifactId?: string;
+  readonly handoffFrom?: string;
 }
 
 export interface ApprovalCard {
