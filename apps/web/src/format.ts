@@ -111,4 +111,5 @@ export const FIELD_LABELS: Record<string, string> = {
   amount: "金额",
   title: "标题",
   reason: "原因",
+  stock: "张数",
 };

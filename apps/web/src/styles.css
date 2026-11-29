@@ -31,7 +31,8 @@
 html,
 body {
   margin: 0;
-  min-height: 100%;
+  height: 100%;
+  overflow: hidden;
   background: var(--bg);
 }
 button,
@@ -47,8 +48,10 @@ button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-#app {
-  min-height: 100vh;
+#app,
+.app-root {
+  height: 100%;
+  overflow: hidden;
 }
 a {
   color: inherit;
@@ -56,7 +59,7 @@ a {
 
 /* ——— welcome ——— */
 .welcome {
-  min-height: 100vh;
+  height: 100%;
   display: grid;
   place-items: center;
   padding: 32px 20px;
@@ -139,9 +142,10 @@ a {
 
 /* ——— desk ——— */
 .desk {
-  min-height: 100vh;
   display: grid;
-  grid-template-columns: 272px 1fr;
+  grid-template-columns: 260px 1fr;
+  height: 100%;
+  overflow: hidden;
   background: var(--bg-chat);
 }
 .sidebar {
@@ -149,7 +153,9 @@ a {
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   padding: 16px 12px 12px;
 }
 .brand-row {
@@ -175,6 +181,7 @@ a {
 }
 .search {
   flex: 1;
+  min-width: 0;
   border: 1px solid var(--line);
   background: var(--bg);
   border-radius: 12px;
@@ -186,13 +193,17 @@ a {
   background: #fff;
 }
 .new-chat {
+  flex: none;
   border: 0;
   background: var(--yellow);
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 700;
   border-radius: 12px;
-  padding: 0 12px;
-  white-space: nowrap;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
 }
 .new-chat:hover {
   background: var(--yellow-deep);
@@ -234,10 +245,29 @@ a {
 }
 .side-foot {
   border-top: 1px solid var(--line-soft);
-  padding: 10px 4px 4px;
+  padding: 8px 4px 4px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+.side-links {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 4px;
+}
+.side-links button {
+  border: 0;
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+  text-align: center;
+}
+.side-links button:hover {
+  background: var(--yellow-soft);
 }
 .account,
 .icon-btn {
@@ -280,7 +310,9 @@ a {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 100vh;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   position: relative;
 }
 .topbar {
@@ -355,7 +387,8 @@ a {
 }
 
 .thread-view {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 8px 20px 16px;
 }
@@ -417,12 +450,22 @@ a {
   color: #3a3a3c;
   font-size: 13px;
 }
-.bubble.proactive {
+.bubble.proactive,
+.proactive-card {
   background: #fff;
   border: 1px solid var(--line);
   border-left: 3px solid var(--yellow);
   border-radius: 16px;
   box-shadow: var(--shadow-soft);
+  padding: 12px 14px;
+  max-width: 560px;
+}
+.proactive-card .kicker {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+  margin-bottom: 6px;
+  font-weight: 650;
 }
 .partial {
   color: var(--muted);
@@ -570,7 +613,8 @@ a {
 }
 
 .composer-dock {
-  padding: 8px 20px 22px;
+  flex: none;
+  padding: 8px 20px 18px;
 }
 .composer {
   width: min(760px, 100%);
@@ -763,6 +807,7 @@ a {
     position: fixed;
     inset: 0 auto 0 0;
     width: min(300px, 86vw);
+    height: 100%;
     transform: translateX(-105%);
     transition: transform 180ms ease;
     z-index: 25;
@@ -779,7 +824,18 @@ a {
     padding: 6px 10px;
   }
   .topbar {
-    padding: 12px 14px 6px;
+    padding: 10px 12px 6px;
+    gap: 8px;
+  }
+  .bot-pill {
+    max-width: 58%;
+    overflow: hidden;
+  }
+  .clock {
+    max-width: 38%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .thread-view,
   .composer-dock {

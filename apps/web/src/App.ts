@@ -1,7 +1,7 @@
 import type { ChatLine, Dashboard, DutyFile, Routine, Watch } from "@butler/domain";
 import { Command, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 import {
   dayLabel,
   FIELD_LABELS,
@@ -35,6 +35,7 @@ const Model = Schema.Struct({
   editingMemoryText: Schema.String,
   edits: Schema.String,
   dutyJson: Schema.String,
+  awaiting: Schema.Boolean,
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -291,6 +292,7 @@ export const App = Html.component({
       editingMemoryText: "",
       edits: "{}",
       dutyJson: "",
+      awaiting: false,
     };
   },
   update: {
@@ -383,7 +385,19 @@ export const App = Html.component({
     PressedInject: ($, { event }) => $.run(Inject.make({ id: $.model.merchantId, event })),
     PressedCrash: ($) => $.run(Crash.make({})),
     PressedAck: ($) => $.run(Ack.make({ id: $.model.merchantId })),
-    GotDash: ($, { json }) => $.evolve({ dash: json, error: "" }),
+    GotDash: ($, { json }) => {
+      const next = parseDash(json);
+      const prev = parseDash($.model.dash);
+      const progressed =
+        next !== null &&
+        prev !== null &&
+        (next.messages.length > prev.messages.length ||
+          (next.tools?.length ?? 0) > (prev.tools?.length ?? 0) ||
+          (next.approvals?.length ?? 0) > (prev.approvals?.length ?? 0) ||
+          Boolean(next.partial));
+      const awaiting = Boolean(next?.partial) || ($.model.awaiting && !progressed);
+      return $.evolve({ dash: json, error: "", awaiting });
+    },
     Failed: ($, { message }) => $.evolve({ error: message }),
     Noted: ($, { message }) =>
       $.evolve({
@@ -391,21 +405,33 @@ export const App = Html.component({
         memoryDraft: message === "记下了" ? "" : $.model.memoryDraft,
         editingMemoryId: message === "记忆已改" ? "" : $.model.editingMemoryId,
       }),
-    Sent: ($) => $.evolve({ draft: "", notice: "" }),
+    Sent: ($) => $.evolve({ draft: "", notice: "", awaiting: true }),
     ThreadMade: ($) => $.evolve({ draft: "", notice: "", sidebarOpen: false }),
   },
   subscriptions: ($) =>
     $.model.screen === "desk"
       ? [
           Subscription.make("live", $.model.merchantId, (merchantId) =>
-            Stream.tick("250 millis").pipe(
-              Stream.mapEffect(() =>
-                Effect.tryPromise(async () => {
-                  const response = await fetch(`/api/merchants/${merchantId}`);
-                  if (!response.ok) throw new Error("offline");
-                  return Message.GotDash({ json: await response.text() });
-                }).pipe(Effect.orElseSucceed(() => Message.Failed({ message: "正在重连管家…" }))),
-              ),
+            Stream.callback(
+              (queue) =>
+                Effect.acquireRelease(
+                  Effect.sync(() => {
+                    const source = new EventSource(`/api/merchants/${merchantId}/events`);
+                    source.onmessage = (event) => {
+                      void Effect.runFork(
+                        Queue.offer(queue, Message.GotDash({ json: event.data })),
+                      );
+                      requestAnimationFrame(() => {
+                        const pane = document.querySelector(".thread-view");
+                        if (pane) pane.scrollTop = pane.scrollHeight;
+                      });
+                    };
+                    source.onerror = () => undefined;
+                    return source;
+                  }),
+                  (source) => Effect.sync(() => source.close()),
+                ),
+              { bufferSize: 8, strategy: "sliding" as const },
             ),
           ),
         ]
@@ -454,47 +480,69 @@ function welcome(h: Html.H, switching: boolean) {
 
 function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   const shop = shopOf(model.merchantId);
-  return h.div.class("desk").children(
-    model.sidebarOpen ? h.div.class("scrim").on("click", Message.PressedToggleSidebar()) : h.span(),
-    sidebar(h, model, dash, shop),
-    h.main.class("stage").children(
-      h.div
-        .class("topbar")
-        .children(
-          h.div
-            .class("top-left")
-            .children(
-              h.button.class("menu").on("click", Message.PressedToggleSidebar()).children("菜单"),
-              h.div
-                .class("bot-pill")
-                .children(h.span.class("dot").children("管"), `管家 · ${dash?.name ?? shop.name}`),
-            ),
-          h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
-        ),
-      dash?.resumed
-        ? h.div
-            .class("banner ok")
-            .children(
-              h.span("已恢复。刚才的对话、巡检和还没批的卡片都还在。"),
-              h.button.class("text-btn").on("click", Message.PressedAck()).children("知道了"),
-            )
-        : h.span(),
-      model.error ? h.div.class("banner err").children(model.error) : h.span(),
-      model.notice ? h.div.class("banner info").children(model.notice) : h.span(),
-      chatColumn(h, model, dash, shop),
-      h.div.class("composer-dock").children(
-        h.div.class("composer").children(
-          h.textarea
-            .attr("placeholder", `跟${dash?.boss ?? shop.boss}说，例如「帮我看看今天差评」`)
-            .attr("rows", "1")
-            .value(model.draft)
-            .on("input", ({ value }) => Message.Typed({ text: value })),
-          h.button.class("send").on("click", Message.PressedSend()).children("↑"),
+  const overlays = [];
+  if (model.sidebarOpen) {
+    overlays.push(h.div.class("scrim").on("click", Message.PressedToggleSidebar()));
+  }
+  if (model.settingsOpen) overlays.push(settings(h, model, dash));
+  if (model.dev) overlays.push(devPanel(h, dash));
+  return h.div.class("app-root").children(
+    h.div.class("desk").children(
+      sidebar(h, model, dash, shop),
+      h.main.class("stage").children(
+        h.div
+          .class("topbar")
+          .children(
+            h.div
+              .class("top-left")
+              .children(
+                h.button
+                  .class("menu")
+                  .on("click", Message.PressedToggleSidebar())
+                  .attr("title", "菜单")
+                  .children("☰"),
+                h.div
+                  .class("bot-pill")
+                  .children(
+                    h.span.class("dot").children("管"),
+                    `管家 · ${dash?.name ?? shop.name}`,
+                  ),
+              ),
+            h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
+          ),
+        dash?.resumed
+          ? h.div
+              .class("banner ok")
+              .children(
+                h.span("已恢复。刚才的对话、巡检和还没批的卡片都还在。"),
+                h.button.class("text-btn").on("click", Message.PressedAck()).children("知道了"),
+              )
+          : h.span(),
+        model.error ? h.div.class("banner err").children(model.error) : h.span(),
+        model.notice ? h.div.class("banner info").children(model.notice) : h.span(),
+        chatColumn(h, model, dash, shop),
+        h.div.class("composer-dock").children(
+          h.div.class("composer").children(
+            h.textarea
+              .attr("placeholder", `跟${dash?.boss ?? shop.boss}说，例如「帮我看看今天差评」`)
+              .attr("rows", "1")
+              .value(model.draft)
+              .on("input", ({ value }) => Message.Typed({ text: value }))
+              .on(
+                "keydown",
+                (event) => {
+                  if (event.key === "Enter" && !event.shift && !event.composing)
+                    return Message.PressedSend();
+                  return undefined;
+                },
+                { preventDefault: true },
+              ),
+            h.button.class("send").on("click", Message.PressedSend()).children("↑"),
+          ),
         ),
       ),
     ),
-    model.settingsOpen ? settings(h, model, dash) : h.span(),
-    model.dev ? devPanel(h, dash) : h.span(),
+    ...overlays,
   );
 }
 
@@ -522,7 +570,11 @@ function sidebar(
         .attr("placeholder", "搜索对话")
         .value(model.query)
         .on("input", ({ value }) => Message.TypedQuery({ text: value })),
-      h.button.class("new-chat").on("click", Message.PressedNewThread()).children("+ 新对话"),
+      h.button
+        .class("new-chat")
+        .on("click", Message.PressedNewThread())
+        .attr("title", "新对话")
+        .children("+"),
     ),
     h.div.class("thread-list").children(
       ...(threads.length
@@ -536,22 +588,24 @@ function sidebar(
         : [h.p.class("tagline pad").children("还没有对话")]),
     ),
     h.div.class("side-foot").children(
-      h.button
-        .class("icon-btn")
-        .on("click", Message.PressedOpenSettings({ tab: "memory" }))
-        .children("记忆"),
-      h.button
-        .class("icon-btn")
-        .on("click", Message.PressedOpenSettings({ tab: "routines" }))
-        .children("例行 / 监控"),
-      h.button
-        .class("icon-btn")
-        .on("click", Message.PressedOpenSettings({ tab: "duties" }))
-        .children("职责与打扰"),
-      h.button
-        .class("icon-btn")
-        .on("click", Message.PressedOpenSettings({ tab: "sources" }))
-        .children("数据源"),
+      h.div.class("side-links").children(
+        h.button
+          .on("click", Message.PressedOpenSettings({ tab: "memory" }))
+          .attr("title", "记忆")
+          .children("记忆"),
+        h.button
+          .on("click", Message.PressedOpenSettings({ tab: "routines" }))
+          .attr("title", "例行 / 监控")
+          .children("例行"),
+        h.button
+          .on("click", Message.PressedOpenSettings({ tab: "duties" }))
+          .attr("title", "职责与打扰")
+          .children("职责"),
+        h.button
+          .on("click", Message.PressedOpenSettings({ tab: "sources" }))
+          .attr("title", "数据源")
+          .children("数据源"),
+      ),
       h.button
         .class("account")
         .on("click", Message.PressedSwitch())
@@ -579,7 +633,7 @@ function chatColumn(
   const approvals = (dash?.approvals ?? []).filter(
     (card) => card.taskId && (!card.threadId || card.threadId === threadId),
   );
-  if (lines.length === 0 && !dash?.partial && approvals.length === 0) {
+  if (lines.length === 0 && !dash?.partial && approvals.length === 0 && !model.awaiting) {
     return h.div
       .class("thread-view")
       .children(
@@ -607,16 +661,28 @@ function chatColumn(
   }
   const items: ReturnType<Html.H["div"]>[] = [];
   let lastDay = "";
-  for (const line of lines) {
+  const used = new Set<string>();
+  const ordered = [...lines].sort((a, b) => a.at - b.at);
+  for (const line of ordered) {
     const day = dayLabel(line.at);
     if (day !== lastDay) {
       lastDay = day;
       items.push(h.div.class("date-stamp").children(day));
     }
     items.push(renderLine(h, line));
+    if (line.role === "tool") {
+      const card = approvals.find(
+        (item) =>
+          item.callId && (line.id === `tool-${item.callId}` || line.text.includes(item.title)),
+      );
+      if (card && !used.has(card.callId)) {
+        used.add(card.callId);
+        items.push(approvalCard(h, model, card));
+      }
+    }
   }
   for (const card of approvals) {
-    items.push(approvalCard(h, model, card));
+    if (!used.has(card.callId)) items.push(approvalCard(h, model, card));
   }
   if (dash?.partial) {
     items.push(
@@ -625,6 +691,15 @@ function chatColumn(
         .children(
           h.div.class("who").children("管家"),
           h.div.class("bubble butler partial").children(dash.partial),
+        ),
+    );
+  } else if (model.awaiting) {
+    items.push(
+      h.div
+        .class("row butler")
+        .children(
+          h.div.class("who").children("管家"),
+          h.div.class("bubble butler partial").children("正在回复…"),
         ),
     );
   }
@@ -654,14 +729,19 @@ function renderLine(h: Html.H, line: ChatLine) {
       );
   }
   if (line.role === "proactive") {
+    const text = cleanProactive(line.text);
+    const kicker =
+      /营业额|今日简报|每日/.test(text) || line.id.startsWith("brief")
+        ? "每日简报"
+        : "管家主动提醒";
     return h.div
       .class("row proactive")
       .children(
         h.div
-          .class("bubble proactive")
+          .class("proactive-card")
           .children(
-            h.div.class("kicker").children("主动提醒"),
-            ...rich(h, line.text),
+            h.div.class("kicker").children(kicker),
+            ...rich(h, text),
             h.div.class("who").children(timeLabel(line.at)),
           ),
       );
@@ -673,6 +753,20 @@ function renderLine(h: Html.H, line: ChatLine) {
       h.div.class("who").children(mine ? timeLabel(line.at) : `管家 · ${timeLabel(line.at)}`),
       h.div.class(`bubble ${line.role}`).children(...(mine ? [line.text] : rich(h, line.text))),
     );
+}
+
+function cleanProactive(text: string): string {
+  const stripped = text
+    .replaceAll("【大象】", "")
+    .replace(/\b(Silent|Digest|Interrupt|Approval)\b/g, "")
+    .replace(/^[：:\s]+/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const lines = stripped
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return [...new Set(lines)].join("\n");
 }
 
 function looksLikeJson(text: string): boolean {
