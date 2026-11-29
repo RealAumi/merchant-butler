@@ -41,6 +41,7 @@ export interface ButlerState {
   activeThreadId: string;
   approvalEdits: Record<string, Record<string, string | number | boolean>>;
   threadMarks: { at: number; threadId: string }[];
+  clockAnchors: { real: number; clock: number }[];
   history: SurfacedMark[];
   judgements: Judgement[];
   world: World;
@@ -92,6 +93,9 @@ export function asState(value: JsonObject | undefined): ButlerState | undefined 
       { at: state.clock, threadId: state.activeThreadId || "main" },
     ],
     lastBriefDay: state.lastBriefDay || shanghaiClock(state.clock).dayKey,
+    clockAnchors: state.clockAnchors?.length
+      ? state.clockAnchors
+      : [{ real: Date.now(), clock: state.clock }],
   };
 }
 
@@ -109,6 +113,7 @@ export function freshState(merchantId: MerchantId, now: number): ButlerState {
     activeThreadId: "main",
     approvalEdits: {},
     threadMarks: [{ at: now, threadId: "main" }],
+    clockAnchors: [{ real: now, clock: now }],
     history: [],
     judgements: [],
     world: seedWorld(now),

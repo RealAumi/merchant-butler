@@ -146,6 +146,19 @@ function titleFromUtterance(text: string): string {
 const FILLER = /审批卡上确认|在审批卡上|等你批准后再说|可以改金额/;
 const STALE_BRIEF = /这阵子没有新的异常/;
 
+function demoTime(
+  realTs: number,
+  anchors: ButlerState["clockAnchors"],
+  fallbackClock: number,
+): number {
+  if (!anchors.length) return realTs + (fallbackClock - Date.now());
+  let chosen = anchors[0]!;
+  for (const anchor of anchors) {
+    if (anchor.real <= realTs) chosen = anchor;
+  }
+  return realTs + (chosen.clock - chosen.real);
+}
+
 function threadAt(marks: ButlerState["threadMarks"], at: number): string {
   let id = marks[0]?.threadId ?? "main";
   for (const mark of marks) {
@@ -307,6 +320,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
         history: [],
         judgements: [],
         judgeTrace: [],
+        clockAnchors: [...state.clockAnchors, { real: Date.now(), clock: applied.clock }],
       }));
       await wakePatrol(scenario);
     },
@@ -335,6 +349,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
             clock,
             Math.min(8, Math.max(1, Math.round(minutes / 15))),
           ),
+          clockAnchors: [...state.clockAnchors, { real: Date.now(), clock }],
         };
       });
       await wakePatrol(`tick:${minutes}`);
@@ -365,14 +380,13 @@ async function dashboardOf(
   const messages: Dashboard["messages"] = [];
   const callArgs = new Map<string, { name: string; arguments: Record<string, unknown> }>();
   const toolRows: Dashboard["tools"] = [];
-  const clockSkew = state.clock - Date.now();
   let expectBrief = false;
   for (const message of view.messages) {
     const rawAt =
       "timestamp" in message && typeof message.timestamp === "number"
         ? message.timestamp
         : Date.now();
-    const at = rawAt + clockSkew;
+    const at = demoTime(rawAt, state.clockAnchors, state.clock);
     const threadId = threadAt(marks, rawAt);
     if (message.role === "assistant") {
       for (const call of callsOf(message.content)) {
@@ -453,7 +467,7 @@ async function dashboardOf(
   }
   for (const report of state.reports) {
     if (STALE_BRIEF.test(report.text) || !report.text.trim()) continue;
-    const threadId = threadAt(marks, report.at - clockSkew);
+    const threadId = threadAt(marks, Date.now());
     // reports already use the demo clock
     messages.push({
       id: report.id,

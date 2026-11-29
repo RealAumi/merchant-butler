@@ -64,7 +64,13 @@ export function rich(h: Html.H, text: string) {
     if (looksJson(block)) {
       return h.pre.class("md-json").children(pretty(block));
     }
-    return h.p.class("md-p").children(...inline(h, block.replace(/\n/g, " ")));
+    return h.div
+      .class("md-block")
+      .children(
+        ...block
+          .split("\n")
+          .map((line) => h.p.class("md-p").children(...(line ? inline(h, line) : [" "]))),
+      );
   });
 }
 
