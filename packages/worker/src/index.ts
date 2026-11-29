@@ -6,7 +6,10 @@ import type { Wake } from "@earendil-works/pi-durable";
 interface Door {
   storage: {
     sql: {
-      exec: (query: string, ...bindings: unknown[]) => { toArray: () => unknown[]; next: () => unknown };
+      exec: (
+        query: string,
+        ...bindings: unknown[]
+      ) => { toArray: () => unknown[]; next: () => unknown };
     };
     transaction: <T>(closure: () => Promise<T>) => Promise<T>;
     setAlarm: (at: number) => Promise<void>;
@@ -70,19 +73,21 @@ export class MerchantAgent {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const merchantId = url.searchParams.get("merchant");
-    if (!merchantId || !isMerchantId(merchantId)) return Response.json({ error: "missing merchant" }, { status: 400 });
+    if (!merchantId || !isMerchantId(merchantId))
+      return Response.json({ error: "missing merchant" }, { status: 400 });
     const handle = await this.#ready(merchantId);
     if (url.pathname === "/crash") {
       await handle.markResumed();
-      this.#ctx.abort("demo crash");
+      setTimeout(() => this.#ctx.abort("demo crash"), 50);
       return Response.json({ ok: true });
     }
+    const door = this.#ctx;
     const desk: Desk = {
       runtime: "celld",
       get: async (id) => (id === merchantId ? handle : handle),
       crash: async () => {
         await handle.markResumed();
-        this.#ctx.abort("demo crash");
+        setTimeout(() => door.abort("demo crash"), 50);
       },
     };
     return handleApi(request, desk);
@@ -103,17 +108,37 @@ export default {
       const response = await env.MERCHANT.get(id).fetch(probe);
       return response;
     }
-    const merchant = url.pathname.split("/")[3];
+    const text = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
+    let merchant = url.searchParams.get("merchant") ?? url.pathname.split("/")[3];
+    if (text) {
+      try {
+        const body = JSON.parse(text) as { merchantId?: unknown };
+        if (typeof body.merchantId === "string") merchant = body.merchantId;
+      } catch {
+        /* body may not be json */
+      }
+    }
     const target = isMerchantId(merchant ?? "") ? merchant : "wang-noodle";
-    if (url.pathname === "/api/simulate") {
-      const body = await request.text();
-      await Promise.all(MERCHANT_IDS.map(async (id) => {
-        const stub = env.MERCHANT.get(env.MERCHANT.idFromName(id));
-        await stub.fetch(new Request(`http://cell/api/simulate?merchant=${id}`, { method: "POST", body, headers: request.headers }));
-      }));
+    if (url.pathname === "/api/simulate" || url.pathname === "/api/admin/crash") {
+      await Promise.all(
+        MERCHANT_IDS.map(async (id) => {
+          const stub = env.MERCHANT.get(env.MERCHANT.idFromName(id));
+          await stub.fetch(
+            new Request(`http://cell${url.pathname}?merchant=${id}`, {
+              method: "POST",
+              body: text,
+              headers: request.headers,
+            }),
+          );
+        }),
+      );
       return Response.json({ ok: true });
     }
-    const forwarded = new Request(`${url.origin}${url.pathname}${url.search ? `${url.search}&` : "?"}merchant=${target}`, request);
+    const forwarded = new Request(`${url.origin}${url.pathname}?merchant=${target}`, {
+      method: request.method,
+      headers: request.headers,
+      body: text || undefined,
+    });
     return env.MERCHANT.get(env.MERCHANT.idFromName(String(target))).fetch(forwarded);
   },
 };
