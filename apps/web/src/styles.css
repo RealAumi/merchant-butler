@@ -1347,9 +1347,25 @@ a {
 }
 .market-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   margin-bottom: 8px;
+}
+.market-card-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.market-card-name b {
+  font-size: 14px;
+  line-height: 1.3;
+}
+.market-card-name small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
 }
 .market-card p {
   margin: 0;
@@ -1367,6 +1383,9 @@ a {
 .price {
   font-weight: 700;
   color: #b54708;
+  white-space: nowrap;
+  flex: none;
+  margin-left: auto;
 }
 .price.free {
   color: #145c34;
@@ -1383,7 +1402,7 @@ a {
 }
 .pay-sheet {
   position: relative;
-  z-index: 32;
+  z-index: 52;
   width: min(380px, 92vw);
   background: #fff;
   border-radius: 18px;

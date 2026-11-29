@@ -713,6 +713,11 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   if (model.payTemplateId) overlays.push(paySheet(h, model, dash));
   const artifact = (dash?.artifacts ?? []).find((item) => item.id === model.openArtifactId);
   const split = Boolean(artifact && dash?.board);
+  const overlaying = Boolean(
+    model.marketOpen || model.profileOpen || model.settingsOpen || model.payTemplateId,
+  );
+  const me =
+    (dash?.employees ?? []).find((item) => item.id === dash?.activeEmployeeId) ?? undefined;
   return h.div.class("app-root").children(
     h.div.class(split ? "desk is-split" : "desk").children(
       sidebar(h, model, dash, shop),
@@ -729,8 +734,11 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
               .on("click", Message.PressedOpenProfile())
               .attr("title", "员工资料")
               .children(
-                h.span.class("dot").children("店"),
-                `${employeeName(dash) ?? "店长助理"} · ${dash?.name ?? shop.name}`,
+                h.span
+                  .class("dot")
+                  .attr("style", me ? `background:${me.accent}` : "")
+                  .children(me?.avatar ?? "店"),
+                `${me?.name ?? employeeName(dash) ?? "店长助理"} · ${dash?.name ?? shop.name}`,
               ),
           ),
           h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
@@ -746,28 +754,30 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
         model.error ? h.div.class("banner err").children(model.error) : h.span(),
         model.notice ? h.div.class("banner info").children(model.notice) : h.span(),
         chatColumn(h, model, dash, shop),
-        h.div.class("composer-dock").children(
-          h.div.class("composer").children(
-            h.textarea
-              .attr(
-                "placeholder",
-                `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
-              )
-              .attr("rows", "1")
-              .value(model.draft)
-              .on("input", ({ value }) => Message.Typed({ text: value }))
-              .on(
-                "keydown",
-                (event) => {
-                  if (event.key === "Enter" && !event.shift && !event.composing)
-                    return Message.PressedSend();
-                  return undefined;
-                },
-                { preventDefault: true },
+        overlaying
+          ? h.span()
+          : h.div.class("composer-dock").children(
+              h.div.class("composer").children(
+                h.textarea
+                  .attr(
+                    "placeholder",
+                    `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
+                  )
+                  .attr("rows", "1")
+                  .value(model.draft)
+                  .on("input", ({ value }) => Message.Typed({ text: value }))
+                  .on(
+                    "keydown",
+                    (event) => {
+                      if (event.key === "Enter" && !event.shift && !event.composing)
+                        return Message.PressedSend();
+                      return undefined;
+                    },
+                    { preventDefault: true },
+                  ),
+                h.button.class("send").on("click", Message.PressedSend()).children("↑"),
               ),
-            h.button.class("send").on("click", Message.PressedSend()).children("↑"),
-          ),
-        ),
+            ),
       ),
       split && artifact && dash
         ? artifactPane(
@@ -1398,6 +1408,7 @@ function employeeName(dash: Dashboard | null): string | undefined {
 function employeeRow(h: Html.H, item: EmployeeCard, active: boolean) {
   return h.button
     .class("employee")
+    .attr("data-id", item.id)
     .attr("data-on", String(active))
     .on("click", Message.PressedOpenEmployee({ id: item.id }))
     .children(
@@ -1443,7 +1454,7 @@ function marketGrid(h: Html.H, listings: readonly MarketListing[]) {
                 .class("emp-avatar lg")
                 .attr("style", `background:${item.accent}`)
                 .children(item.avatar),
-              h.div.children(h.b(item.name), h.small(item.title)),
+              h.div.class("market-card-name").children(h.b(item.name), h.small(item.title)),
               h.span
                 .class(item.price.kind === "free" ? "price free" : "price")
                 .children(priceLabel(item.price)),
@@ -1521,7 +1532,7 @@ function paySheet(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
         h.div.class("pay-amount").children(`¥${amount.toFixed(1)}`),
         h.p
           .class("tagline")
-          .children("按月订阅，可随时在员工资料里卸载。此为演示支付，不会真实扣款。"),
+          .children("按月订阅，可随时在员工资料里卸载。", h.br(), "此为演示，不会真实扣款。"),
         h.button
           .class("btn primary pay-btn")
           .on("click", Message.PressedConfirmPay({ id: item.id }))
