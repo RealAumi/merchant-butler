@@ -18,7 +18,8 @@ describe("idempotency", () => {
     const first = applySideEffect(emptySideEffectLog(), request("call-9"), 1_000);
     const second = applySideEffect(first.log, request("call-9"), 2_000);
     expect(first.receipt.duplicate).toBe(false);
-    expect(first.receipt.summary).toContain("r-1");
+    expect(first.receipt.summary).toBe("已回复这条差评");
+    expect(first.receipt.summary).not.toContain("r-1");
     expect(second.receipt.duplicate).toBe(true);
     expect(second.receipt.appliedAt).toBe(1_000);
     expect(second.log.receipts).toHaveLength(1);
@@ -73,5 +74,26 @@ describe("idempotency", () => {
       1_000,
     );
     expect(coupon.receipt.summary).toBe("已发出 20 元回客券 40 张");
+  });
+
+  it("describes a review reply with the dish, rating and coupon, never the id", () => {
+    const replied = applySideEffect(
+      emptySideEffectLog(),
+      {
+        key: idempotencyKey("wang-noodle", "task-7", "call-11"),
+        merchantId: "wang-noodle",
+        action: "reply_review",
+        payload: {
+          reviewId: "dev-review-wang-noodle-1796038366618",
+          dish: "红烧牛肉面",
+          rating: 1,
+          draft: "王店已看到这条评价。红烧牛肉面今天没做好，我们补偿一张 20 元券，欢迎再来。",
+        },
+      },
+      1_000,
+    );
+    expect(replied.receipt.summary).toBe("已回复这条红烧牛肉面的 1 星差评，并送了 20 元券");
+    expect(replied.receipt.summary).not.toContain("dev-review");
+    expect(replied.receipt.summary).not.toContain("wang-noodle");
   });
 });

@@ -14,16 +14,22 @@ import {
   EMPLOYEE_CATALOG,
   employeeTemplate,
   employeePreview,
+  ensureDailyWidgets,
+  fallbackChatReply,
   formatShanghai,
+  catalogEntry,
   injectDevEvent,
   isGatedAction,
   isEmployeeId,
   loudest,
   merchantById,
   mustTemplate,
+  requestedWidgets,
   scenarioClock,
   seedWorld,
+  scrubInternalIds,
   tickWorld,
+  visiblePayloadFields,
   type Dashboard,
   type DevEvent,
   type DutyFile,
@@ -140,6 +146,17 @@ function textOf(content: unknown): string {
       return "";
     })
     .join("");
+}
+
+function visibleLine(text: string, empty = "（已处理）"): string {
+  return scrubInternalIds(text) || (text.trim() ? empty : "");
+}
+
+function toolArgsDetail(args: Record<string, unknown>): string {
+  return visiblePayloadFields(args)
+    .map((field) => `${field.key}：${visibleLine(field.value, "")}`)
+    .filter((line) => !line.endsWith("："))
+    .join("，");
 }
 
 function callsOf(
@@ -409,6 +426,88 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
     };
   }
 
+  const CHAT_FALLBACK_MS = Math.max(
+    3_000,
+    Number(process.env.BUTLER_CHAT_FALLBACK_MS ?? 15_000) || 15_000,
+  );
+
+  function scheduleChatFallback(text: string, requestId: string, conversationId: number): void {
+    const work = (async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, CHAT_FALLBACK_MS));
+      await applyChatFallback(text, requestId, conversationId);
+    })().catch((error) => {
+      console.warn("chat fallback failed", error);
+    });
+    const waitUntil = (context as { waitUntil?: (promise: Promise<unknown>) => void }).waitUntil;
+    if (typeof waitUntil === "function") waitUntil(work);
+  }
+
+  async function applyChatFallback(
+    text: string,
+    requestId: string,
+    conversationId: number,
+  ): Promise<void> {
+    const ctx = BACKGROUND_CONTEXT;
+    const conv =
+      convId(conversationId) === root.id
+        ? root
+        : ((await harness.conversation(convId(conversationId) as never, ctx)) ?? root);
+    const view = await conv.context(ctx);
+    let seenUser = false;
+    let answered = false;
+    for (const message of view.messages) {
+      const body = textOf(message.content).trim();
+      if (message.role === "user" && body === text) {
+        seenUser = true;
+        answered = false;
+        continue;
+      }
+      if (!seenUser) continue;
+      const role = String((message as { role?: string }).role);
+      if (role === "tool" || role === "toolResult") {
+        if (textOf(message.content).includes(PARKED_TOOL_TEXT)) continue;
+        answered = true;
+      }
+      if (message.role === "assistant" && body && !body.includes(PARKED_TOOL_TEXT)) answered = true;
+    }
+    await harness.commit(async (tx) => {
+      const shopDoc = await tx.doc(MerchantDoc);
+      const empDoc = await tx.doc(ButlerDoc, convId(conversationId));
+      const shop = asMerchant(shopDoc) ?? freshMerchant(options.merchantId, Date.now(), root.id);
+      const emp = applyShop(
+        asState(empDoc) ??
+          freshEmployee(options.merchantId, mustTemplate("manager"), shop.clock, shop),
+        shop,
+      );
+      if (emp.reports.some((item) => item.id === `fallback-${requestId}`)) return;
+      const kinds = requestedWidgets(text);
+      const alreadyOnBoard = kinds.every((kind) =>
+        emp.artifacts.some((artifact) => artifact.widgets.some((widget) => widget.kind === kind)),
+      );
+      if (answered && (kinds.length === 0 || alreadyOnBoard)) return;
+      const artifacts = ensureDailyWidgets(
+        emp.artifacts,
+        kinds,
+        emp.clock,
+        emp.activeThreadId || "main",
+      );
+      const titles = kinds.map((kind) => catalogEntry(kind).title);
+      const reply = fallbackChatReply(text, titles);
+      writeState(empDoc, {
+        ...emp,
+        artifacts,
+        reports: [
+          { id: `fallback-${requestId}`, title: "补位", text: reply, at: emp.clock },
+          ...emp.reports,
+        ].slice(0, 30),
+      });
+      writeMerchant(
+        shopDoc,
+        bumpRoster(shop, emp.employeeId, { lastText: reply, lastAt: Date.now() }),
+      );
+    }, ctx);
+  }
+
   for (const item of (await readShop()).installed.filter((row) => !row.uninstalled)) {
     await ensurePatrol(
       harness.commit.bind(harness),
@@ -429,6 +528,7 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
       const shop = await readShop();
       const ref = await activeRef(shop);
       const now = Date.now();
+      const kinds = requestedWidgets(text);
       await editShop((state) =>
         bumpRoster(state, ref.templateId, {
           lastText: text,
@@ -437,9 +537,21 @@ export async function openMerchant(options: OpenMerchantOptions): Promise<Mercha
           lastReadAt: now,
         }),
       );
+      if (kinds.length > 0) {
+        await editEmployee(ref.conversationId, (state) => ({
+          ...state,
+          artifacts: ensureDailyWidgets(
+            state.artifacts,
+            kinds,
+            state.clock,
+            state.activeThreadId || "main",
+          ),
+        }));
+      }
       const submission = await (
         await conversationOf(ref.conversationId)
       ).submit({ type: "input", content: text, requestId }, context);
+      scheduleChatFallback(text, requestId, ref.conversationId);
       return { submissionId: submission.id };
     },
     async decide(taskId, callId, allow, payload) {
@@ -688,7 +800,7 @@ async function dashboardOf(
           name: call.name,
           label: TOOL_LABELS[call.name] ?? call.name,
           status: "done",
-          detail: JSON.stringify(call.arguments),
+          detail: toolArgsDetail(call.arguments),
         });
         messages.push({
           id: `tool-${call.id}`,
@@ -704,7 +816,7 @@ async function dashboardOf(
     }
     const role = String((message as { role?: string }).role);
     if (role === "tool" || role === "toolResult") {
-      const result = textOf(message.content).trim();
+      const result = visibleLine(textOf(message.content).trim());
       const raw = message as {
         toolCallId?: string;
         callId?: string;
@@ -772,6 +884,24 @@ async function dashboardOf(
         at: report.at,
         threadId: state.activeThreadId || "main",
       });
+      continue;
+    }
+    if (report.title === "补位") {
+      const covered = messages.some(
+        (line) =>
+          line.role === "butler" &&
+          (line.text === report.text ||
+            (report.text.includes("外卖渠道占比") && line.text.includes("外卖渠道占比"))),
+      );
+      if (!covered) {
+        messages.push({
+          id: report.id,
+          role: "butler",
+          text: report.text,
+          at: report.at,
+          threadId: state.activeThreadId || "main",
+        });
+      }
       continue;
     }
     const handoffFrom =
@@ -849,6 +979,10 @@ async function dashboardOf(
     });
   }
   messages.sort((left, right) => left.at - right.at);
+  for (const line of messages) {
+    const cleaned = visibleLine(line.text);
+    if (cleaned !== line.text) (line as { text: string }).text = cleaned;
+  }
 
   const liveTools = live?.tools ?? [];
   const approvals: Dashboard["approvals"] = [];
@@ -856,7 +990,7 @@ async function dashboardOf(
     const threadId = state.activeThreadId || "main";
     const args = callArgs.get(tool.callId);
     const payload = { ...(args?.arguments ?? {}), ...(state.approvalEdits[tool.callId] ?? {}) };
-    const detail = Object.keys(payload).length ? JSON.stringify(payload) : tool.name;
+    const detail = toolArgsDetail(payload) || visibleLine(tool.name);
     const activity = {
       callId: tool.callId,
       name: tool.name,

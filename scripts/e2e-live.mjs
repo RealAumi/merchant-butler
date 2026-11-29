@@ -161,6 +161,40 @@ try {
           `shell ${JSON.stringify(at800)} does not fill 1280x800 after resize`,
         ),
   );
+  await page.setViewportSize({ width: 1920, height: 1200 });
+  await waitMs(200);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("resize"));
+    document.dispatchEvent(new Event("fullscreenchange"));
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  });
+  await waitMs(200);
+  const at1200 = await measureShell(page);
+  console.log("SHELL_1200", at1200);
+  const fill1200 =
+    at1200.top <= 2 && Math.abs(at1200.height - at1200.vh) <= 2 && at1200.vh === 1200;
+  results.push(
+    fill1200
+      ? pass("shell-1920x1200", { height: at1200.height, vh: at1200.vh })
+      : fail("shell-1920x1200", `shell ${JSON.stringify(at1200)} does not fill 1920x1200`),
+  );
+  await page.setViewportSize({ width: 1920, height: 800 });
+  await waitMs(200);
+  await page.setViewportSize({ width: 1920, height: 1200 });
+  await waitMs(200);
+  const afterToggle = await measureShell(page);
+  const fillToggle =
+    afterToggle.top <= 2 &&
+    Math.abs(afterToggle.height - afterToggle.vh) <= 2 &&
+    afterToggle.vh === 1200;
+  results.push(
+    fillToggle
+      ? pass("shell-after-height-toggle", { height: afterToggle.height, vh: afterToggle.vh })
+      : fail(
+          "shell-after-height-toggle",
+          `shell ${JSON.stringify(afterToggle)} did not recover to 1200 after shrink/grow`,
+        ),
+  );
 
   // 1. Chat live: type + Enter, user bubble <300ms, reply/tool without reload
   const phrase = "以后叫我王哥";
@@ -262,31 +296,37 @@ try {
   );
   results.push(pass("board-hour-live", { ms: hourMs }));
 
-  await sendTyped(page, "把日报里加个外卖渠道占比", 10);
-  const channelMs = await waitThread(
-    page,
-    async () => {
-      const text = await page
-        .locator(".artifact-pane")
-        .innerText()
-        .catch(() => "");
-      return /外卖渠道占比/.test(text);
-    },
-    90_000,
-    "channel widget in open pane",
-  );
-  results.push(pass("channel-widget-live", { ms: channelMs }));
-
-  // Handoff labels
+  // Exact recording order after +1天 / +1小时 with the board open:
+  // install 差评管家, 写入差评 (patrol), stay on 店长助理, then 加个外卖渠道占比.
   const install = await page.request.post(`${BASE}/api/merchants/wang-noodle/employees/install`, {
     data: { templateId: "reviews", paid: true, merchantId: "wang-noodle" },
   });
   if (!install.ok()) {
     results.push(fail("handoff-install", `HTTP ${install.status()}`));
   } else {
-    await waitMs(800);
+    results.push(pass("handoff-install", {}));
+    await waitMs(600);
     await page.locator(".employee", { hasText: "店长助理" }).first().click();
     await waitMs(400);
+    const shellAfterSwitch = await measureShell(page);
+    const fillSwitch =
+      shellAfterSwitch.top <= 2 && Math.abs(shellAfterSwitch.height - shellAfterSwitch.vh) <= 2;
+    results.push(
+      fillSwitch
+        ? pass("shell-after-employee-switch", {
+            height: shellAfterSwitch.height,
+            vh: shellAfterSwitch.vh,
+          })
+        : fail(
+            "shell-after-employee-switch",
+            `shell ${JSON.stringify(shellAfterSwitch)} does not fill viewport`,
+          ),
+    );
+    if ((await page.locator(".artifact-pane").count()) === 0) {
+      const openBtn = page.getByRole("button", { name: "打开" });
+      if (await openBtn.count()) await openBtn.first().click();
+      await page.locator(".artifact-pane").waitFor({ state: "visible", timeout: 10_000 });
+    }
     await openDev(page);
     await page.getByRole("button", { name: "写入差评" }).click();
     const handedMs = await waitThread(
@@ -296,6 +336,35 @@ try {
       "已转交给差评管家",
     );
     results.push(pass("manager-handoff-line", { ms: handedMs }));
+  }
+
+  await sendTyped(page, "把日报里加个外卖渠道占比", 10);
+  const channelMs = await waitThread(
+    page,
+    async () => {
+      const pane = await page
+        .locator(".artifact-pane")
+        .innerText()
+        .catch(() => "");
+      return /外卖渠道占比/.test(pane);
+    },
+    20_000,
+    "channel widget in open pane after +1天/+1小时/patrol",
+  );
+  results.push(pass("channel-widget-live", { ms: channelMs }));
+  const channelReplyMs = await waitThread(
+    page,
+    async () =>
+      page.evaluate(() => {
+        const rows = [...document.querySelectorAll(".row.butler, .tool-card")];
+        return rows.some((row) => /外卖渠道占比/.test(row.innerText));
+      }),
+    20_000,
+    "channel reply or fallback in chat",
+  );
+  results.push(pass("channel-reply-live", { ms: channelReplyMs }));
+
+  if (install.ok()) {
     await page.locator(".employee", { hasText: "差评管家" }).first().click();
     await waitMs(500);
     const labelMs = await waitThread(
@@ -305,6 +374,15 @@ try {
       "由店长助理转交",
     );
     results.push(pass("reviews-handoff-label", { ms: labelMs }));
+    const leaked = await page.evaluate(() => {
+      const text = document.querySelector(".thread-view")?.innerText ?? "";
+      return /dev-review|wang-noodle-\d+/.test(text) ? text : "";
+    });
+    results.push(
+      leaked
+        ? fail("reviews-no-internal-id", `thread leaked an internal id: ${leaked.slice(0, 200)}`)
+        : pass("reviews-no-internal-id", {}),
+    );
   }
 } catch (error) {
   results.push(fail("uncaught", error.message || String(error)));

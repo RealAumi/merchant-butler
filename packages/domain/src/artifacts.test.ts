@@ -3,9 +3,12 @@ import {
   boardFlags,
   buildLiveBoard,
   defaultDailyArtifact,
+  ensureDailyWidgets,
   ensureRevenueDay,
+  fallbackChatReply,
   parseArtifactDraft,
   parseWidgetList,
+  requestedWidgets,
 } from "./artifacts.ts";
 import { enrichWorld, fillMissingHours, merchantById, seedWorld } from "./index.ts";
 
@@ -81,5 +84,22 @@ describe("artifacts", () => {
     expect(Math.abs(pm.kpis.revenue.delta ?? 0)).toBeLessThan(25);
     expect(am.hourly[0]?.hour).toBeGreaterThanOrEqual(10);
     expect(pm.hourly.every((row) => row.hour >= 10 && row.hour <= 19)).toBe(true);
+  });
+
+  it("parses a board-widget request and can add it to the daily brief", () => {
+    expect(requestedWidgets("把日报里加个外卖渠道占比")).toEqual(["chart_channel_mix"]);
+    const clock = Date.parse("2026-11-30T11:32:00.000Z");
+    const added = ensureDailyWidgets(
+      [],
+      requestedWidgets("把日报里加个外卖渠道占比"),
+      clock,
+      "main",
+    );
+    expect(added[0]?.id).toBe("brief-2026-11-30");
+    expect(added[0]?.widgets.some((item) => item.kind === "chart_channel_mix")).toBe(true);
+    expect(fallbackChatReply("把日报里加个外卖渠道占比", ["外卖渠道占比"])).toBe(
+      "好的，已经在今日简报里加上外卖渠道占比了。",
+    );
+    expect(fallbackChatReply("帮我看看今天差评")).toMatch(/没有及时完成/);
   });
 });

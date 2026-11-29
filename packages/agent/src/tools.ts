@@ -17,6 +17,7 @@ import {
   applySideEffect,
   canUseTool,
   coercePayload,
+  couponYuan,
   employeeTemplate,
   idempotencyKey,
   isEmployeeId,
@@ -578,10 +579,14 @@ function gatedTool<P extends object>(
         ...(state.approvalEdits[api.callId] ?? {}),
         ...fromSignal,
       };
-      const payload = coercePayload({
-        ...(args as Record<string, string | number | boolean>),
-        ...edited,
-      });
+      const payload = enrichEffectPayload(
+        name,
+        coercePayload({
+          ...(args as Record<string, string | number | boolean>),
+          ...edited,
+        }),
+        state,
+      );
       const key = idempotencyKey(merchantId, String(api.taskId), api.callId);
       const request: SideEffectRequest = {
         key,
@@ -597,6 +602,24 @@ function gatedTool<P extends object>(
       return text(`${applied.receipt.summary}${suffix}`);
     },
   });
+}
+
+function enrichEffectPayload(
+  action: GatedAction,
+  payload: Record<string, string | number | boolean>,
+  state: ButlerState,
+): Record<string, string | number | boolean> {
+  if (action !== "reply_review") return payload;
+  const review = state.world.reviews.find((item) => item.id === String(payload.reviewId ?? ""));
+  const amount =
+    (typeof payload.amount === "number" && payload.amount > 0 ? payload.amount : undefined) ??
+    couponYuan(String(payload.draft ?? ""));
+  return {
+    ...payload,
+    ...(review?.dish ? { dish: review.dish } : {}),
+    ...(review && review.rating > 0 ? { rating: review.rating } : {}),
+    ...(amount ? { amount } : {}),
+  };
 }
 
 function mutateWorld(

@@ -14,6 +14,10 @@ describe("employeePreview", () => {
   it("strips an id mixed into a sentence", () => {
     expect(employeePreview("交接 dev-review-wang-noodle-123456789 请回复")).toBe("交接 请回复");
   });
+
+  it("strips a review id from a tool confirmation", () => {
+    expect(scrubInternalIds("已回复评价 dev-review-wang-noodle-1796038366618")).toBe("已回复评价");
+  });
 });
 
 describe("coercePayload", () => {

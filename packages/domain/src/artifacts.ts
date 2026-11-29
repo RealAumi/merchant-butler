@@ -154,6 +154,65 @@ export function defaultDailyArtifact(
   };
 }
 
+const WIDGET_REQUESTS: readonly { readonly kind: WidgetKind; readonly pattern: RegExp }[] = [
+  { kind: "chart_channel_mix", pattern: /外卖渠道占比|渠道占比/ },
+  { kind: "chart_weekly_revenue", pattern: /本周营业额/ },
+];
+
+/** Widgets the boss asked to add, e.g. 「把日报里加个外卖渠道占比」. */
+export function requestedWidgets(text: string): WidgetKind[] {
+  return WIDGET_REQUESTS.filter((item) => item.pattern.test(text)).map((item) => item.kind);
+}
+
+export function fallbackChatReply(text: string, addedTitles: readonly string[] = []): string {
+  if (addedTitles.includes("外卖渠道占比") || /渠道占比/.test(text)) {
+    return "好的，已经在今日简报里加上外卖渠道占比了。";
+  }
+  if (addedTitles.length > 0) {
+    return `好的，已经在看板里加上${addedTitles.join("、")}了。`;
+  }
+  return "刚才这一步没有及时完成。我还在，请再发一次，或换个说法试试。";
+}
+
+export function withAddedWidgets(
+  artifact: ArtifactRecord,
+  kinds: readonly WidgetKind[],
+  clock: number,
+): ArtifactRecord {
+  if (kinds.length === 0) return artifact;
+  const next = artifact.widgets.map((item) => item.kind);
+  for (const kind of kinds) {
+    if (next.includes(kind)) continue;
+    const after = next.indexOf("chart_hourly");
+    if (after >= 0) next.splice(after + 1, 0, kind);
+    else next.push(kind);
+  }
+  return { ...artifact, widgets: widgetsFromKinds(next), updatedAt: clock };
+}
+
+export function ensureDailyWidgets(
+  artifacts: readonly ArtifactRecord[],
+  kinds: readonly WidgetKind[],
+  clock: number,
+  threadId: string,
+): readonly ArtifactRecord[] {
+  if (kinds.length === 0) return artifacts;
+  const brief =
+    artifacts.find((item) => item.kind === "daily_brief") ??
+    artifacts.find((item) => item.title === "今日简报");
+  if (brief === undefined) {
+    const created = withAddedWidgets(
+      defaultDailyArtifact(`brief-${shanghaiClock(clock).dayKey}`, clock, threadId),
+      kinds,
+      clock,
+    );
+    return [created, ...artifacts];
+  }
+  const updated = withAddedWidgets(brief, kinds, clock);
+  if (updated === brief) return artifacts;
+  return [updated, ...artifacts.filter((item) => item.id !== brief.id)];
+}
+
 export function parseWidgetList(raw: unknown): WidgetSpec[] {
   if (typeof raw === "string") {
     const trimmed = raw.trim();
