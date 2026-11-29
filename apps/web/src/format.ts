@@ -118,4 +118,7 @@ export const FIELD_LABELS: Record<string, string> = {
   title: "标题",
   reason: "原因",
   stock: "张数",
+  quantity: "数量",
+  unit: "单位",
+  draft: "回复草稿",
 };

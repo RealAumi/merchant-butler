@@ -1,4 +1,13 @@
-import type { ChatLine, Dashboard, DutyFile, Routine, Watch } from "@butler/domain";
+import type {
+  ChatLine,
+  Dashboard,
+  DutyFile,
+  EmployeeCard,
+  MarketListing,
+  Routine,
+  Watch,
+} from "@butler/domain";
+import { priceLabel } from "@butler/domain";
 import { Command, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
@@ -12,6 +21,7 @@ import {
   rich,
   timeLabel,
 } from "./format.ts";
+import { artifactCard, artifactPane } from "./board.ts";
 
 const Screen = Schema.Literals(["welcome", "desk"]);
 const SettingsTab = Schema.Literals(["memory", "routines", "duties", "sources"]);
@@ -36,6 +46,13 @@ const Model = Schema.Struct({
   edits: Schema.String,
   dutyJson: Schema.String,
   awaiting: Schema.Boolean,
+  openArtifactId: Schema.String,
+  marketOpen: Schema.Boolean,
+  marketDetailId: Schema.String,
+  payTemplateId: Schema.String,
+  profileOpen: Schema.Boolean,
+  lastInsightFinger: Schema.String,
+  lastInsightAt: Schema.Number,
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -67,6 +84,20 @@ const Message = UiSchema.TaggedEnum({
   PressedInject: { event: Schema.String },
   PressedCrash: {},
   PressedAck: {},
+  PressedOpenMarket: {},
+  PressedCloseMarket: {},
+  PressedMarketDetail: { id: Schema.String },
+  PressedInstall: { id: Schema.String },
+  PressedBuy: { id: Schema.String },
+  PressedConfirmPay: { id: Schema.String },
+  PressedClosePay: {},
+  PressedOpenProfile: {},
+  PressedCloseProfile: {},
+  PressedUninstall: { id: Schema.String },
+  PressedOpenEmployee: { id: Schema.String },
+  PressedOpenArtifact: { id: Schema.String },
+  PressedCloseArtifact: {},
+  PressedPropose: { action: Schema.String, payload: Schema.String },
   GotDash: { json: Schema.String },
   Failed: { message: Schema.String },
   Noted: { message: Schema.String },
@@ -267,6 +298,69 @@ const Ack = Command.make("Ack", { args: { id: Schema.String } }, ({ id }) =>
   ),
 );
 
+const OpenEmployee = Command.make(
+  "OpenEmployee",
+  { args: { id: Schema.String, employeeId: Schema.String } },
+  ({ id, employeeId }) =>
+    Effect.tryPromise(() => post(`/api/merchants/${id}/employees/open`, { id: employeeId })).pipe(
+      Effect.as(Message.Noted({ message: "" })),
+      Effect.orElseSucceed(() => Message.Failed({ message: "没能打开这位员工" })),
+    ),
+);
+
+const InstallEmployee = Command.make(
+  "InstallEmployee",
+  {
+    args: { id: Schema.String, templateId: Schema.String, paid: Schema.Boolean, ok: Schema.String },
+  },
+  ({ id, templateId, paid, ok }) =>
+    Effect.tryPromise(() =>
+      post(`/api/merchants/${id}/employees/install`, { templateId, paid, merchantId: id }),
+    ).pipe(
+      Effect.as(Message.Noted({ message: ok })),
+      Effect.orElseSucceed(() => Message.Failed({ message: "没能安装" })),
+    ),
+);
+
+const UninstallEmployee = Command.make(
+  "UninstallEmployee",
+  { args: { id: Schema.String, employeeId: Schema.String } },
+  ({ id, employeeId }) =>
+    Effect.tryPromise(() =>
+      post(`/api/merchants/${id}/employees/uninstall`, { id: employeeId }),
+    ).pipe(
+      Effect.as(Message.Noted({ message: "已卸载" })),
+      Effect.orElseSucceed(() => Message.Failed({ message: "没能卸载" })),
+    ),
+);
+
+const Propose = Command.make(
+  "Propose",
+  { args: { id: Schema.String, action: Schema.String, payload: Schema.String } },
+  ({ id, action, payload }) =>
+    Effect.tryPromise(() =>
+      post(`/api/merchants/${id}/propose`, {
+        action,
+        payload: payload ? (JSON.parse(payload) as Record<string, unknown>) : {},
+      }),
+    ).pipe(
+      Effect.as(Message.Noted({ message: "已提交审批" })),
+      Effect.orElseSucceed(() => Message.Failed({ message: "没能提交" })),
+    ),
+);
+
+const RefreshInsight = Command.make(
+  "RefreshInsight",
+  { args: { id: Schema.String, artifactId: Schema.String } },
+  ({ id, artifactId }) =>
+    Effect.tryPromise(() =>
+      post(`/api/merchants/${id}/artifacts/refresh`, { id: artifactId }),
+    ).pipe(
+      Effect.as(Message.Noted({ message: "" })),
+      Effect.orElseSucceed(() => Message.Noted({ message: "" })),
+    ),
+);
+
 export const App = Html.component({
   name: "ButlerDesk",
   model: Model,
@@ -293,6 +387,13 @@ export const App = Html.component({
       edits: "{}",
       dutyJson: "",
       awaiting: false,
+      openArtifactId: "",
+      marketOpen: false,
+      marketDetailId: "",
+      payTemplateId: "",
+      profileOpen: false,
+      lastInsightFinger: "",
+      lastInsightAt: 0,
     };
   },
   update: {
@@ -307,6 +408,11 @@ export const App = Html.component({
         notice: "",
         dutyJson: "",
         dash: "",
+        openArtifactId: "",
+        marketOpen: false,
+        marketDetailId: "",
+        payTemplateId: "",
+        profileOpen: false,
       });
     },
     PressedSwitch: ($) => $.evolve({ switcher: true, settingsOpen: false }),
@@ -377,7 +483,13 @@ export const App = Html.component({
     PressedOpenSettings: ($, { tab }) => {
       const dash = parseDash($.model.dash);
       const dutyJson = tab === "duties" && dash ? JSON.stringify(dash.duties) : $.model.dutyJson;
-      return $.evolve({ settingsOpen: true, settingsTab: tab, sidebarOpen: false, dutyJson });
+      return $.evolve({
+        settingsOpen: true,
+        settingsTab: tab,
+        sidebarOpen: false,
+        profileOpen: false,
+        dutyJson,
+      });
     },
     PressedCloseSettings: ($) => $.evolve({ settingsOpen: false }),
     PressedToggleSidebar: ($) => $.evolve({ sidebarOpen: !$.model.sidebarOpen }),
@@ -385,6 +497,68 @@ export const App = Html.component({
     PressedInject: ($, { event }) => $.run(Inject.make({ id: $.model.merchantId, event })),
     PressedCrash: ($) => $.run(Crash.make({})),
     PressedAck: ($) => $.run(Ack.make({ id: $.model.merchantId })),
+    PressedOpenMarket: ($) =>
+      $.evolve({ marketOpen: true, marketDetailId: "", sidebarOpen: false }),
+    PressedCloseMarket: ($) =>
+      $.evolve({ marketOpen: false, marketDetailId: "", payTemplateId: "" }),
+    PressedMarketDetail: ($, { id }) => $.evolve({ marketDetailId: id }),
+    PressedInstall: ($, { id }) =>
+      $.evolve({
+        marketOpen: false,
+        marketDetailId: "",
+        payTemplateId: "",
+        openArtifactId: "",
+        profileOpen: false,
+      }).run(
+        InstallEmployee.make({
+          id: $.model.merchantId,
+          templateId: id,
+          paid: false,
+          ok: "已安装，开始在岗工作",
+        }),
+      ),
+    PressedBuy: ($, { id }) => $.evolve({ payTemplateId: id }),
+    PressedConfirmPay: ($, { id }) =>
+      $.evolve({
+        payTemplateId: "",
+        marketOpen: false,
+        marketDetailId: "",
+        profileOpen: false,
+      }).run(
+        InstallEmployee.make({
+          id: $.model.merchantId,
+          templateId: id,
+          paid: true,
+          ok: "支付成功，已安装并开始工作",
+        }),
+      ),
+    PressedClosePay: ($) => $.evolve({ payTemplateId: "" }),
+    PressedOpenProfile: ($) =>
+      $.evolve({ profileOpen: true, settingsOpen: false, sidebarOpen: false }),
+    PressedCloseProfile: ($) => $.evolve({ profileOpen: false }),
+    PressedUninstall: ($, { id }) =>
+      $.evolve({ profileOpen: false, openArtifactId: "" }).run(
+        UninstallEmployee.make({ id: $.model.merchantId, employeeId: id }),
+      ),
+    PressedOpenEmployee: ($, { id }) =>
+      $.evolve({
+        openArtifactId: "",
+        profileOpen: false,
+        settingsOpen: false,
+        sidebarOpen: false,
+        draft: "",
+      }).run(OpenEmployee.make({ id: $.model.merchantId, employeeId: id })),
+    PressedOpenArtifact: ($, { id }) => {
+      const dash = parseDash($.model.dash);
+      return $.evolve({
+        openArtifactId: id,
+        lastInsightFinger: dash?.board?.fingerprint ?? "",
+        lastInsightAt: Date.now(),
+      });
+    },
+    PressedCloseArtifact: ($) => $.evolve({ openArtifactId: "" }),
+    PressedPropose: ($, { action, payload }) =>
+      $.run(Propose.make({ id: $.model.merchantId, action, payload })),
     GotDash: ($, { json }) => {
       const next = parseDash(json);
       const prev = parseDash($.model.dash);
@@ -394,9 +568,33 @@ export const App = Html.component({
         (next.messages.length > prev.messages.length ||
           (next.tools?.length ?? 0) > (prev.tools?.length ?? 0) ||
           (next.approvals?.length ?? 0) > (prev.approvals?.length ?? 0) ||
-          Boolean(next.partial));
+          Boolean(next.partial) !== Boolean(prev.partial) ||
+          next.partial !== prev.partial);
+      if (progressed) {
+        requestAnimationFrame(() => {
+          const pane = document.querySelector(".thread-view");
+          if (pane) pane.scrollTop = pane.scrollHeight;
+        });
+      }
       const awaiting = Boolean(next?.partial) || ($.model.awaiting && !progressed);
-      return $.evolve({ dash: json, error: "", awaiting });
+      const finger = next?.board?.fingerprint ?? "";
+      const shouldRefresh =
+        Boolean($.model.openArtifactId) &&
+        Boolean(finger) &&
+        finger !== $.model.lastInsightFinger &&
+        Date.now() - $.model.lastInsightAt > 8000;
+      const evolved = $.evolve({
+        dash: json,
+        error: "",
+        awaiting,
+        lastInsightFinger: shouldRefresh ? finger : $.model.lastInsightFinger,
+        lastInsightAt: shouldRefresh ? Date.now() : $.model.lastInsightAt,
+      });
+      return shouldRefresh
+        ? evolved.run(
+            RefreshInsight.make({ id: $.model.merchantId, artifactId: $.model.openArtifactId }),
+          )
+        : evolved;
     },
     Failed: ($, { message }) => $.evolve({ error: message }),
     Noted: ($, { message }) =>
@@ -416,20 +614,44 @@ export const App = Html.component({
               (queue) =>
                 Effect.acquireRelease(
                   Effect.sync(() => {
-                    const source = new EventSource(`/api/merchants/${merchantId}/events`);
-                    source.onmessage = (event) => {
-                      void Effect.runFork(
-                        Queue.offer(queue, Message.GotDash({ json: event.data })),
-                      );
-                      requestAnimationFrame(() => {
-                        const pane = document.querySelector(".thread-view");
-                        if (pane) pane.scrollTop = pane.scrollHeight;
-                      });
+                    let source: EventSource | null = null;
+                    let poll: number | undefined;
+                    let lastBeat = 0;
+                    let timer: number | undefined;
+                    const offer = (json: string) => {
+                      lastBeat = Date.now();
+                      void Effect.runFork(Queue.offer(queue, Message.GotDash({ json })));
                     };
-                    source.onerror = () => undefined;
-                    return source;
+                    const connect = () => {
+                      source?.close();
+                      source = new EventSource(`/api/merchants/${merchantId}/events`);
+                      source.onmessage = (event) => offer(event.data);
+                      source.onerror = () => {
+                        if (source && source.readyState === EventSource.CLOSED) {
+                          if (timer) window.clearTimeout(timer);
+                          timer = window.setTimeout(connect, 400);
+                        }
+                      };
+                    };
+                    connect();
+                    poll = window.setInterval(() => {
+                      if (Date.now() - lastBeat > 1500) {
+                        void fetch(`/api/merchants/${merchantId}`)
+                          .then((response) => response.text())
+                          .then(offer)
+                          .catch(() => undefined);
+                        if (!source || source.readyState === EventSource.CLOSED) connect();
+                      }
+                    }, 1000);
+                    return {
+                      close() {
+                        source?.close();
+                        if (poll) window.clearInterval(poll);
+                        if (timer) window.clearTimeout(timer);
+                      },
+                    };
                   }),
-                  (source) => Effect.sync(() => source.close()),
+                  (handle) => Effect.sync(() => handle.close()),
                 ),
               { bufferSize: 8, strategy: "sliding" as const },
             ),
@@ -486,30 +708,33 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
   }
   if (model.settingsOpen) overlays.push(settings(h, model, dash));
   if (model.dev) overlays.push(devPanel(h, dash));
+  if (model.marketOpen) overlays.push(marketPage(h, model, dash));
+  if (model.profileOpen) overlays.push(profilePage(h, model, dash));
+  if (model.payTemplateId) overlays.push(paySheet(h, model, dash));
+  const artifact = (dash?.artifacts ?? []).find((item) => item.id === model.openArtifactId);
+  const split = Boolean(artifact && dash?.board);
   return h.div.class("app-root").children(
-    h.div.class("desk").children(
+    h.div.class(split ? "desk is-split" : "desk").children(
       sidebar(h, model, dash, shop),
       h.main.class("stage").children(
-        h.div
-          .class("topbar")
-          .children(
-            h.div
-              .class("top-left")
+        h.div.class("topbar").children(
+          h.div.class("top-left").children(
+            h.button
+              .class("menu")
+              .on("click", Message.PressedToggleSidebar())
+              .attr("title", "菜单")
+              .children("☰"),
+            h.button
+              .class("bot-pill")
+              .on("click", Message.PressedOpenProfile())
+              .attr("title", "员工资料")
               .children(
-                h.button
-                  .class("menu")
-                  .on("click", Message.PressedToggleSidebar())
-                  .attr("title", "菜单")
-                  .children("☰"),
-                h.div
-                  .class("bot-pill")
-                  .children(
-                    h.span.class("dot").children("管"),
-                    `管家 · ${dash?.name ?? shop.name}`,
-                  ),
+                h.span.class("dot").children("店"),
+                `${employeeName(dash) ?? "店长助理"} · ${dash?.name ?? shop.name}`,
               ),
-            h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
           ),
+          h.div.class("clock").children(dash ? `上海时间 ${dash.clockLabel}` : "正在开门…"),
+        ),
         dash?.resumed
           ? h.div
               .class("banner ok")
@@ -524,7 +749,10 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
         h.div.class("composer-dock").children(
           h.div.class("composer").children(
             h.textarea
-              .attr("placeholder", `跟${dash?.boss ?? shop.boss}说，例如「帮我看看今天差评」`)
+              .attr(
+                "placeholder",
+                `跟${employeeName(dash) ?? "店长助理"}说，例如「帮我看看今天差评」`,
+              )
               .attr("rows", "1")
               .value(model.draft)
               .on("input", ({ value }) => Message.Typed({ text: value }))
@@ -541,6 +769,17 @@ function desk(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
           ),
         ),
       ),
+      split && artifact && dash
+        ? artifactPane(
+            h,
+            artifact,
+            dash.board,
+            dash.clockLabel,
+            Message.PressedCloseArtifact(),
+            (action, payload) =>
+              Message.PressedPropose({ action, payload: JSON.stringify(payload) }),
+          )
+        : h.span(),
     ),
     ...overlays,
   );
@@ -553,41 +792,52 @@ function sidebar(
   shop: (typeof merchants)[number],
 ) {
   const q = model.query.trim();
-  const threads = (dash?.threads ?? []).filter((thread) => !q || thread.title.includes(q));
+  const people = (dash?.employees ?? []).filter(
+    (item) => !q || item.name.includes(q) || item.title.includes(q) || item.tagline.includes(q),
+  );
+  const boards = (dash?.artifacts ?? []).filter((item) => !q || item.title.includes(q));
   return h.aside.class(model.sidebarOpen ? "sidebar open" : "sidebar").children(
     h.div
       .class("brand-row")
       .children(
         h.div.class("mark mark-sm").children("管"),
         h.div.children(
-          h.span.class("name").children("智能管家"),
+          h.span.class("name").children("数字员工"),
           h.span.class("sub").children("美团餐饮 · 商家端"),
         ),
       ),
     h.div.class("side-tools").children(
       h.input
         .class("search")
-        .attr("placeholder", "搜索对话")
+        .attr("placeholder", "搜索员工")
         .value(model.query)
         .on("input", ({ value }) => Message.TypedQuery({ text: value })),
-      h.button
-        .class("new-chat")
-        .on("click", Message.PressedNewThread())
-        .attr("title", "新对话")
-        .children("+"),
     ),
-    h.div.class("thread-list").children(
-      ...(threads.length
-        ? threads.map((thread) =>
+    h.div.class("section-label").children("在岗员工"),
+    h.div
+      .class("thread-list employee-list")
+      .children(
+        ...(people.length
+          ? people.map((item) => employeeRow(h, item, dash?.activeEmployeeId === item.id))
+          : [h.p.class("tagline pad").children("还没有安装员工")]),
+      ),
+    boards.length
+      ? h.div.class("board-side").children(
+          h.div.class("section-label").children("看板"),
+          ...boards.map((item) =>
             h.button
               .class("thread")
-              .attr("data-on", String(thread.id === (dash?.activeThreadId ?? "main")))
-              .on("click", Message.PressedOpenThread({ id: thread.id }))
-              .children(h.b(thread.title), h.small(timeLabel(thread.lastAt))),
-          )
-        : [h.p.class("tagline pad").children("还没有对话")]),
-    ),
+              .attr("data-on", String(item.id === model.openArtifactId))
+              .on("click", Message.PressedOpenArtifact({ id: item.id }))
+              .children(h.b(item.title), h.small(timeLabel(item.updatedAt || item.createdAt))),
+          ),
+        )
+      : h.span(),
     h.div.class("side-foot").children(
+      h.button
+        .class("market-link")
+        .on("click", Message.PressedOpenMarket())
+        .children(h.span.class("market-ico").children("市"), "员工市场"),
       h.div.class("side-links").children(
         h.button
           .on("click", Message.PressedOpenSettings({ tab: "memory" }))
@@ -644,7 +894,9 @@ function chatColumn(
               .class("empty")
               .children(
                 h.h2(`你好，${dash?.boss ?? shop.boss}`),
-                h.p(`我是${dash?.name ?? shop.name}的管家。直接打字交代就行，不必找按钮。`),
+                h.p(
+                  `我是${employeeName(dash) ?? "店长助理"}，一直在这家店值班。直接打字交代就行，不必找按钮。`,
+                ),
                 h.div
                   .class("hints")
                   .children(
@@ -669,7 +921,7 @@ function chatColumn(
       lastDay = day;
       items.push(h.div.class("date-stamp").children(day));
     }
-    items.push(renderLine(h, line));
+    items.push(renderLine(h, line, dash));
     if (line.role === "tool") {
       const card = approvals.find(
         (item) =>
@@ -706,7 +958,18 @@ function chatColumn(
   return h.div.class("thread-view").children(h.div.class("col").children(...items));
 }
 
-function renderLine(h: Html.H, line: ChatLine) {
+function renderLine(h: Html.H, line: ChatLine, dash: Dashboard | null) {
+  if (line.artifactId && dash?.board) {
+    const artifact = (dash.artifacts ?? []).find((item) => item.id === line.artifactId);
+    if (artifact) {
+      return artifactCard(
+        h,
+        artifact,
+        dash.board,
+        Message.PressedOpenArtifact({ id: artifact.id }),
+      );
+    }
+  }
   if (line.role === "tool") {
     const [label, ...rest] = line.text.split("\n");
     const detail = rest.join("\n").trim();
@@ -1125,4 +1388,197 @@ function devPanel(h: Html.H, dash: Dashboard | null) {
         .class("row-inline tight")
         .children(h.button.on("click", Message.PressedCrash()).children("模拟崩溃")),
     );
+}
+
+function employeeName(dash: Dashboard | null): string | undefined {
+  const id = dash?.activeEmployeeId;
+  return (dash?.employees ?? []).find((item) => item.id === id)?.name;
+}
+
+function employeeRow(h: Html.H, item: EmployeeCard, active: boolean) {
+  return h.button
+    .class("employee")
+    .attr("data-on", String(active))
+    .on("click", Message.PressedOpenEmployee({ id: item.id }))
+    .children(
+      h.span.class("emp-avatar").attr("style", `background:${item.accent}`).children(item.avatar),
+      h.span.class("emp-copy").children(h.b(item.name), h.small(item.lastText || item.tagline)),
+      item.unread > 0
+        ? h.span.class("badge").children(String(item.unread > 9 ? "9+" : item.unread))
+        : h.span(),
+    );
+}
+
+function marketPage(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
+  const listings = dash?.market ?? [];
+  const detail = listings.find((item) => item.id === model.marketDetailId);
+  return h.div.class("market-root").children(
+    h.div.class("scrim").on("click", Message.PressedCloseMarket()),
+    h.div.class("market-sheet").children(
+      h.div.class("sheet-head").children(
+        detail
+          ? h.button
+              .class("text-btn")
+              .on("click", Message.PressedMarketDetail({ id: "" }))
+              .children("← 市场")
+          : h.h2("员工市场"),
+        h.button.class("text-btn").on("click", Message.PressedCloseMarket()).children("关闭"),
+      ),
+      detail ? marketDetail(h, detail) : marketGrid(h, listings),
+    ),
+  );
+}
+
+function marketGrid(h: Html.H, listings: readonly MarketListing[]) {
+  return h.div.class("market-grid").children(
+    ...listings.map((item) =>
+      h.button
+        .class("market-card")
+        .on("click", Message.PressedMarketDetail({ id: item.id }))
+        .children(
+          h.div
+            .class("market-card-head")
+            .children(
+              h.span
+                .class("emp-avatar lg")
+                .attr("style", `background:${item.accent}`)
+                .children(item.avatar),
+              h.div.children(h.b(item.name), h.small(item.title)),
+              h.span
+                .class(item.price.kind === "free" ? "price free" : "price")
+                .children(priceLabel(item.price)),
+            ),
+          h.p(item.tagline),
+          h.div
+            .class("market-meta")
+            .children(
+              h.span(`★ ${item.rating.toFixed(1)}`),
+              h.span(`${item.installs.toLocaleString("zh-CN")} 人安装`),
+              item.installed ? h.span.class("tag done").children("已安装") : h.span(),
+            ),
+        ),
+    ),
+  );
+}
+
+function marketDetail(h: Html.H, item: MarketListing) {
+  const install = item.installed
+    ? h.button.class("btn").attr("disabled", "true").children("已安装")
+    : item.price.kind === "free"
+      ? h.button
+          .class("btn primary")
+          .on("click", Message.PressedInstall({ id: item.id }))
+          .children("免费安装")
+      : h.button
+          .class("btn primary")
+          .on("click", Message.PressedBuy({ id: item.id }))
+          .children(`购买 ${priceLabel(item.price)}`);
+  return h.div
+    .class("market-detail")
+    .children(
+      h.div
+        .class("market-hero")
+        .children(
+          h.span
+            .class("emp-avatar xl")
+            .attr("style", `background:${item.accent}`)
+            .children(item.avatar),
+          h.div.children(
+            h.h2(item.name),
+            h.p.class("tagline").children(item.title),
+            h.div
+              .class("market-meta")
+              .children(
+                h.span(`★ ${item.rating.toFixed(1)}`),
+                h.span(`${item.installs.toLocaleString("zh-CN")} 人安装`),
+                h.span
+                  .class(item.price.kind === "free" ? "price free" : "price")
+                  .children(priceLabel(item.price)),
+              ),
+          ),
+        ),
+      h.p(item.description),
+      h.h3("会做什么"),
+      h.div
+        .class("chip-row")
+        .children(...item.tools.map((tool) => h.span.class("kpi-chip").children(tool))),
+      h.h3("需要的数据"),
+      h.ul.class("board-list").children(...item.dataNeeds.map((need) => h.li.children(need))),
+      h.div.class("actions").children(install),
+    );
+}
+
+function paySheet(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
+  const item = (dash?.market ?? []).find((row) => row.id === model.payTemplateId);
+  if (!item) return h.span();
+  const amount = item.price.kind === "monthly" ? item.price.amount : 0;
+  return h.div.class("pay-root").children(
+    h.div.class("scrim").on("click", Message.PressedClosePay()),
+    h.div.class("pay-sheet").children(
+      h.div.class("pay-head").children("美团支付"),
+      h.div.class("pay-body").children(
+        h.p.class("tagline").children(`购买数字员工「${item.name}」`),
+        h.div.class("pay-amount").children(`¥${amount.toFixed(1)}`),
+        h.p
+          .class("tagline")
+          .children("按月订阅，可随时在员工资料里卸载。此为演示支付，不会真实扣款。"),
+        h.button
+          .class("btn primary pay-btn")
+          .on("click", Message.PressedConfirmPay({ id: item.id }))
+          .children(`确认支付 ¥${amount.toFixed(1)}`),
+        h.button.class("text-btn").on("click", Message.PressedClosePay()).children("取消"),
+      ),
+    ),
+  );
+}
+
+function profilePage(h: Html.H, model: typeof Model.Type, dash: Dashboard | null) {
+  const item = (dash?.employees ?? []).find((row) => row.id === dash?.activeEmployeeId);
+  const listing = (dash?.market ?? []).find((row) => row.id === item?.id);
+  if (!item) return h.span();
+  return h.div.class("market-root").children(
+    h.div.class("scrim").on("click", Message.PressedCloseProfile()),
+    h.aside.class("sheet").children(
+      h.div
+        .class("sheet-head")
+        .children(
+          h.h2("员工资料"),
+          h.button.class("text-btn").on("click", Message.PressedCloseProfile()).children("关闭"),
+        ),
+      h.div.class("profile-body").children(
+        h.div
+          .class("market-hero")
+          .children(
+            h.span
+              .class("emp-avatar xl")
+              .attr("style", `background:${item.accent}`)
+              .children(item.avatar),
+            h.div.children(
+              h.h2(item.name),
+              h.p.class("tagline").children(item.title),
+              h.p(item.tagline),
+            ),
+          ),
+        listing ? h.p(listing.description) : h.span(),
+        h.h3("记忆与职责"),
+        h.p
+          .class("tagline")
+          .children(
+            `记忆 ${dash?.memory.length ?? 0} 条 · 例行 ${(dash?.routines ?? []).length} 项 · 监控 ${(dash?.watches ?? []).length} 项`,
+          ),
+        h.div.class("actions").children(
+          h.button
+            .class("btn")
+            .on("click", Message.PressedOpenSettings({ tab: "memory" }))
+            .children("打开设置"),
+          item.id === "manager"
+            ? h.span.class("tagline").children("默认员工，不能卸载")
+            : h.button
+                .class("btn danger")
+                .on("click", Message.PressedUninstall({ id: item.id }))
+                .children("卸载"),
+        ),
+      ),
+    ),
+  );
 }
